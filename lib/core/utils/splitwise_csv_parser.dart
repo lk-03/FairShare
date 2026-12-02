@@ -124,11 +124,11 @@ class SplitwiseCsvParser {
 
   /// Maps Splitwise category strings into FairShare's built-in categories.
   static String mapCategory(String rawCategory, String description) {
-    final c = rawCategory.toLowerCase();
-    final d = description.toLowerCase();
+    final c = rawCategory.trim().toLowerCase();
+    final d = description.trim().toLowerCase();
 
-    if (c == 'payment' || d.contains('paid') || d.contains('settled up')) {
-      return 'custom';
+    if (c == 'payment' || d.contains('settled up')) {
+      return 'settlement';
     }
     if (c.contains('dining') ||
         c.contains('food') ||
@@ -239,6 +239,12 @@ class SplitwiseCsvParser {
 
       if (dateStr.isEmpty || desc.isEmpty) continue;
 
+      // Skip Splitwise summary footer rows ("Total balance" / "Ending balance")
+      final descLower = desc.toLowerCase();
+      if (descLower == 'total balance' || descLower == 'ending balance') {
+        continue;
+      }
+
       final date = DateTime.tryParse(dateStr) ?? DateTime.now();
       final cost = double.tryParse(costStr) ?? 0.0;
       if (curr.isNotEmpty) detectedCurrency = curr;
@@ -252,9 +258,15 @@ class SplitwiseCsvParser {
         netBalances[rawMemberNames[m]] = val;
       }
 
-      final isPayment = rawCat.toLowerCase() == 'payment' ||
-          desc.toLowerCase().contains('settled up') ||
-          desc.toLowerCase().contains(' paid ');
+      // Skip zero-value rows where neither cost nor any member net impact is non-zero
+      final hasNonZeroImpact = netBalances.values.any((v) => v.abs() > 0.001);
+      if (cost <= 0.001 && !hasNonZeroImpact) {
+        continue;
+      }
+
+      final isPayment = rawCat.trim().toLowerCase() == 'payment' ||
+          descLower.contains('settled up') ||
+          (rawCat.trim().isEmpty && descLower.contains(' paid '));
 
       if (isPayment) {
         paymentsCount++;
@@ -328,7 +340,7 @@ class SplitwiseCsvParser {
         primaryPayer = payments.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
       }
 
-      final mappedCategory = mapCategory(rawCat, desc);
+      final mappedCategory = isPayment ? 'settlement' : mapCategory(rawCat, desc);
 
       parsedRows.add(
         SplitwiseParsedRow(

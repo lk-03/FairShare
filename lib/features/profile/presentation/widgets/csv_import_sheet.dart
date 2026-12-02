@@ -464,7 +464,9 @@ class _CsvImportSheetState extends ConsumerState<CsvImportSheet> {
   Widget _buildStep0Input(AppThemeColors colors) {
     final groupsAsync = ref.watch(groupsProvider);
     final userGroups = groupsAsync.value ?? [];
-    final cloudGroups = userGroups.where((g) => !g.isLocal).toList();
+    final cloudGroups = userGroups
+        .where((g) => !g.isLocal && !g.id.startsWith('local_') && !g.isDeleted)
+        .toList();
 
     // If targetGroup was pre-passed and is local, warn immediately
     if (widget.targetGroup != null && widget.targetGroup!.isLocal) {
@@ -575,7 +577,9 @@ class _CsvImportSheetState extends ConsumerState<CsvImportSheet> {
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<Group>(
-                value: _selectedExistingGroup ?? cloudGroups.first,
+                value: cloudGroups.any((g) => g.id == _selectedExistingGroup?.id)
+                    ? cloudGroups.firstWhere((g) => g.id == _selectedExistingGroup?.id)
+                    : cloudGroups.first,
                 isExpanded: true,
                 dropdownColor: colors.surface,
                 items: cloudGroups.map((g) {
@@ -1104,6 +1108,23 @@ class _CsvImportSheetState extends ConsumerState<CsvImportSheet> {
               fontSize: 15,
               fontWeight: FontWeight.w900,
               letterSpacing: -0.2,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextButton.icon(
+          onPressed: () {
+            setState(() {
+              _currentStep = 0;
+            });
+          },
+          icon: Icon(Icons.arrow_back_rounded, size: 16, color: colors.textSecondary),
+          label: Text(
+            'Back to CSV / Group Selection',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: colors.textSecondary,
             ),
           ),
         ),

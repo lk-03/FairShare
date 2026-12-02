@@ -1,4 +1,4 @@
-name: Automated Release & Deploy
+name: Automated Web Deploy & Release
 
 on:
   push:
@@ -7,16 +7,80 @@ on:
       - dev
       - flutter-migration
   workflow_dispatch:
+    inputs:
+      deploy_web:
+        description: 'Build and deploy Flutter Web to Vercel'
+        type: boolean
+        default: true
+      build_android:
+        description: 'Also build signed Android APK and publish GitHub Release'
+        type: boolean
+        default: false
 
 jobs:
-  release-and-deploy:
-    name: Build, Release & Deploy
-    if: (github.event_name == 'push' && (contains(github.event.head_commit.message, 'version update') || contains(github.event.head_commit.message, 'Version update') || contains(github.event.head_commit.message, 'release:'))) || github.event_name == 'workflow_dispatch'
+  deploy-web:
+    name: Deploy Web to Vercel
+    if: >-
+      (github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip web]') && !contains(github.event.head_commit.message, '[skip ci]'))
+      || (github.event_name == 'workflow_dispatch' && inputs.deploy_web)
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Configure Environment
+        run: |
+          cat << 'EOF' > .env
+          SUPABASE_URL=${{ secrets.SUPABASE_URL || secrets.EXPO_PUBLIC_SUPABASE_URL }}
+          SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY || secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
+          GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY || secrets.EXPO_PUBLIC_GEMINI_API_KEY }}
+          GOOGLE_WEB_CLIENT_ID=${{ secrets.GOOGLE_WEB_CLIENT_ID || secrets.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID }}
+          GITHUB_REPO=${{ github.repository }}
+          EOF
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Verify Code Quality
+        run: flutter analyze --no-fatal-infos
+
+      - name: Build Flutter Web
+        run: |
+          flutter build web --release \
+            --dart-define=SUPABASE_URL="${{ secrets.SUPABASE_URL || secrets.EXPO_PUBLIC_SUPABASE_URL }}" \
+            --dart-define=SUPABASE_ANON_KEY="${{ secrets.SUPABASE_ANON_KEY || secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}" \
+            --dart-define=GEMINI_API_KEY="${{ secrets.GEMINI_API_KEY || secrets.EXPO_PUBLIC_GEMINI_API_KEY }}" \
+            --dart-define=GOOGLE_WEB_CLIENT_ID="${{ secrets.GOOGLE_WEB_CLIENT_ID || secrets.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID }}" \
+            --dart-define=GITHUB_REPO="${{ github.repository }}"
+
+      - name: Deploy Web to Vercel (Production)
+        if: env.VERCEL_TOKEN != ''
+        run: |
+          npm install --global vercel@latest
+          cp web/vercel.json build/web/vercel.json
+          cp -r .vercel build/web/ 2>/dev/null || true
+          vercel deploy build/web --prod --yes --token=${{ secrets.VERCEL_TOKEN }}
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+  release-android:
+    name: Build & Release Android APK (Cloud Fallback)
+    if: >-
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, 'version update') || contains(github.event.head_commit.message, 'Version update') || contains(github.event.head_commit.message, '[ci-apk]')))
+      || (github.event_name == 'workflow_dispatch' && inputs.build_android)
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
 
     steps:
       - name: Checkout Code
@@ -37,20 +101,13 @@ jobs:
           cache: true
 
       - name: Generate Automated Date Version (CalVer)
-        id: generate_version
         run: |
           DATE_VERSION=$(date +'%Y.%m.%d')
           BUILD_NUM=${{ github.run_number }}
           FULL_VERSION="${DATE_VERSION}+${BUILD_NUM}"
           TAG_NAME="v${DATE_VERSION}.${BUILD_NUM}"
-          
-          # Dynamically inject CalVer version into pubspec.yaml
           sed -i "s/^version: .*/version: $FULL_VERSION/" pubspec.yaml
-          
-          echo "APP_VERSION=$DATE_VERSION" >> $GITHUB_ENV
           echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
-          echo "BUILD_NUM=$BUILD_NUM" >> $GITHUB_ENV
-          echo "FULL_VERSION=$FULL_VERSION" >> $GITHUB_ENV
           echo "Automated Version: $FULL_VERSION (Release Tag: $TAG_NAME)"
 
       - name: Configure Environment
@@ -71,29 +128,10 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Build Flutter Web
-        run: |
-          flutter build web --release \
-            --dart-define=SUPABASE_URL="${{ secrets.SUPABASE_URL || secrets.EXPO_PUBLIC_SUPABASE_URL }}" \
-            --dart-define=SUPABASE_ANON_KEY="${{ secrets.SUPABASE_ANON_KEY || secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}" \
-            --dart-define=GEMINI_API_KEY="${{ secrets.GEMINI_API_KEY || secrets.EXPO_PUBLIC_GEMINI_API_KEY }}" \
-            --dart-define=GITHUB_REPO="${{ github.repository }}"
-
-      - name: Deploy Web to Vercel (Production)
-        if: env.VERCEL_TOKEN != ''
-        run: |
-          npm install --global vercel@latest
-          cp web/vercel.json build/web/vercel.json
-          cp -r .vercel build/web/ 2>/dev/null || true
-          vercel deploy build/web --prod --yes --token=${{ secrets.VERCEL_TOKEN }}
-        env:
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-
       - name: Configure Google Services
         run: |
           if [ ! -f android/app/google-services.json ]; then
-            echo "ewogICJwcm9qZWN0X2luZm8iOiB7CiAgICAicHJvamVjdF9udW1iZXIiOiAiOTIzMjc5MDY0MTA4IiwKICAgICJwcm9qZWN0X2lkIjogImZhaXJzaGFyZS05YjRkNyIsCiAgICAic3RvcmFnZV9idWNrZXQiOiAiZmFpcnNoYXJlLTliNGQ3LmZpcmViYXNlc3RvcmFnZS5hcHAiCiAgfSwKICAiY2xpZW50IjogWwogICAgewogICAgICAiY2xpZW50X2luZm8iOiB7CiAgICAgICAgIm1vYmlsZXNka19hcHBfaWQiOiAiMTo5MjMyNzkwNjQxMDg6YW5kcm9pZDpmMGUzMzIzMmQ0NjcyOTU1NjkyNTg5IiwKICAgICAgICAiYW5kcm9pZF9jbGllbnRfaW5mbyI6IHsKICAgICAgICAgICJwYWNrYWdlX25hbWUiOiAiY29tLmZhaXJzaGFyZS5hcHAiCiAgICAgICAgfQogICAgICB9LAogICAgICAib2F1dGhfY2xpZW50IjogW10sCiAgICAgICJhcGlfa2V5IjogWwogICAgICAgIHsKICAgICAgICAgICJjdXJyZW50X2tleSI6ICJBSXphU3lDZEp2Y0RoUmlvU2h6OFNFZTNyajhWZk1JaFRiS2RFclEiCiAgICAgICAgfQogICAgICBdLAogICAgICAic2VydmljZXMiOiB7CiAgICAgICAgImFwcGludml0ZV9zZXJ2aWNlIjogewogICAgICAgICAgIm90aGVyX3BsYXRmb3JtX29hdXRoX2NsaWVudCI6IFtdCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgXSwKICAiY29uZmlndXJhdGlvbl92ZXJzaW9uIjogIjEiCn0=" | base64 -d > android/app/google-services.json
+            echo "ewogICJwcm9qZWN0X2luZm8iOiB7CiAgICAicHJvamVjdF9udW1iZXIiOiAiOTIzMjc5MDY0MTA4IiwKICAgICJwcm9qZWN0X2lkIjogImZhaXJzaGFyZS05YjRkNyIsCiAgICAic3RvcmFnZV9idWNrZXQiOiAiZmFpcnNoYXJlLTliNGQ3LmZpcmViYXNlc3RvcmFnZS5hcHAiCiAgfSwKICAiY2xpZW50IjogWwogICAgewogICAgICAiY2xpZW50X2luZm8iOiB7CiAgICAgICAgIm1vYmlsZXNka19hcHBfaWQiOiAiMTo5MjMyNzkwNjQxMDg6YW5kcm9pZDpmMGUzMzIzMmQ0NjcyOTU1NjkyNTg5IiwKICAgICAgICAiYW5kcm9pZF9jbGllbnRfaW5mbyI6IHsKICAgICAgICAgICJwYWNrYWdlX25hbWUiOiAiY29tLmZhaXJzaGFyZS5hcHAiCiAgICAgICAgfQogICAgICB9LAogICAgICAib2F1dGhfY2xpZW50IjogW10sCiAgICAgICJhcGlfa2V5IjogWwogICAgICAgIHsKICAgICAgICAgICJjdXJyZW50X2tleSI6ICJBSXphU3lDZEp2Y0RoUmlvU2h6OFNFZTNyajhWZk1JaFRiS2RFclEiCiAgICAgICAgfQogICAgICBdLAogICAgICAic2VydmljZXMiOiB7CiAgICAgICAgImFwcGludml0ZV9zZXJ2aWNlIjogewogICAgICAgICAgIm90aGVyX3BsYXRmb3JtX29hdXRoX2NsaWVudCI6IFtdCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgXSwKICAiY29uZmlndXJhdGlvbl92ZXJzaWNlIjogIjEiCn0=" | base64 -d > android/app/google-services.json
           fi
 
       - name: Configure Android Signing Keystore
@@ -104,11 +142,11 @@ jobs:
           fi
           if [ -f credentials/fairshare-release.keystore ]; then
             cat << 'EOF' > android/key.properties
-storePassword=fairshare123
-keyPassword=fairshare123
-keyAlias=fairshare
-storeFile=../credentials/fairshare-release.keystore
-EOF
+          storePassword=fairshare123
+          keyPassword=fairshare123
+          keyAlias=fairshare
+          storeFile=../credentials/fairshare-release.keystore
+          EOF
             echo "Release keystore configured successfully for CI release build."
           else
             echo "::warning ::Release keystore not found; release will fall back to debug signing."
@@ -118,8 +156,7 @@ EOF
         run: flutter build apk --release
 
       - name: Prepare APK Asset
-        run: |
-          cp build/app/outputs/flutter-apk/app-release.apk "FairShare-${{ env.TAG_NAME }}.apk"
+        run: cp build/app/outputs/flutter-apk/app-release.apk "FairShare-${{ env.TAG_NAME }}.apk"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

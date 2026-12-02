@@ -305,64 +305,14 @@ class ExpenseRepository {
       final List<Map<String, dynamic>> splitPayloads = [];
 
       for (final exp in expenses) {
-        String paidByUserId = exp.paidByUserId;
-        String? notesPayload = exp.notes;
-
-        if (!isUuid(paidByUserId) || !validMemberUserIds.contains(paidByUserId)) {
-          final originalPayerNote = exp.paidByName != null && exp.paidByName!.isNotEmpty
-              ? '[Original Payer: ${exp.paidByName}]'
-              : (paidByUserId.isNotEmpty ? '[Original Payer ID: $paidByUserId]' : null);
-          if (originalPayerNote != null) {
-            notesPayload = (notesPayload == null || notesPayload.isEmpty)
-                ? originalPayerNote
-                : '$notesPayload\n$originalPayerNote';
-          }
-          paidByUserId = currentUserId;
-        }
-
-        if (exp.payers.length > 1) {
-          final payersJson = jsonEncode(exp.payers.map((p) => p.toJson()).toList());
-          final tag = '[FS_PAYERS: $payersJson]';
-          notesPayload = (notesPayload == null || notesPayload.isEmpty)
-              ? tag
-              : '$notesPayload\n$tag';
-        }
-
-        final expId = isUuid(exp.id) ? exp.id : const Uuid().v4();
-
-        // Ensure category is lowercase string
-        final cleanCategory = exp.category.trim().toLowerCase();
-
-        for (final split in exp.splits) {
-          if (isUuid(split.userId) && validMemberUserIds.contains(split.userId)) {
-            splitPayloads.add({
-              'expense_id': expId,
-              'user_id': split.userId,
-              'amount': split.amount,
-              if (split.percentage != null) 'percentage': split.percentage,
-            });
-          } else {
-            final shadowNote = '[Shadow Split: ${split.userId} owed ₹${split.amount.toStringAsFixed(2)}]';
-            notesPayload = (notesPayload == null || notesPayload.isEmpty)
-                ? shadowNote
-                : '$notesPayload\n$shadowNote';
-          }
-        }
-
-        expensePayloads.add({
-          'id': expId,
-          'cohort_id': cohortId,
-          'title': exp.title,
-          'category': cleanCategory,
-          'custom_icon': exp.customIcon,
-          'total_amount': exp.totalAmount,
-          'currency': exp.currency,
-          'paid_by_user_id': paidByUserId,
-          'split_type': 'exact',
-          'receipt_url': exp.receiptUrl,
-          'notes': notesPayload,
-          'created_at': exp.createdAt.toIso8601String(),
-        });
+        final built = buildBatchExpensePayload(
+          exp: exp,
+          cohortId: cohortId,
+          proxyUserId: currentUserId,
+          validMemberUserIds: validMemberUserIds,
+        );
+        expensePayloads.add(built.expenseRow);
+        splitPayloads.addAll(built.splitRows);
       }
 
       // Batch insert into public.expenses in chunks of 50
@@ -391,6 +341,100 @@ class ExpenseRepository {
       debugPrint('[ExpenseRepository] batchCreateExpenses error: $e\n$st');
       rethrow;
     }
+  }
+
+  /// Builds Supabase-safe `expenses` and `expense_splits` payloads for batch ingestion,
+  /// proxying any shadow/non-UUID participants to [proxyUserId] for FK compliance while
+  /// preserving exact payer & split attribution in `notes` metadata tags.
+  @visibleForTesting
+  static ({
+    Map<String, dynamic> expenseRow,
+    List<Map<String, dynamic>> splitRows,
+  }) buildBatchExpensePayload({
+    required Expense exp,
+    required String cohortId,
+    required String proxyUserId,
+    required Set<String> validMemberUserIds,
+  }) {
+    String paidByUserId = exp.paidByUserId;
+    String? notesPayload = exp.notes;
+
+    String? appendNoteTag(String? base, String tag) {
+      return (base == null || base.isEmpty) ? tag : '$base\n$tag';
+    }
+
+    final bool isShadowPrimaryPayer =
+        !isUuid(paidByUserId) || !validMemberUserIds.contains(paidByUserId);
+
+    if (isShadowPrimaryPayer) {
+      final originalPayerNote =
+          exp.paidByName != null && exp.paidByName!.isNotEmpty
+              ? '[Original Payer: ${exp.paidByName}]'
+              : (paidByUserId.isNotEmpty
+                  ? '[Original Payer: $paidByUserId]'
+                  : null);
+      if (originalPayerNote != null) {
+        notesPayload = appendNoteTag(notesPayload, originalPayerNote);
+      }
+      paidByUserId = proxyUserId;
+    }
+
+    final bool hasAnyShadowPayer = exp.payers.any(
+      (p) => !isUuid(p.userId) || !validMemberUserIds.contains(p.userId),
+    );
+    if (exp.payers.length > 1 ||
+        ((isShadowPrimaryPayer || hasAnyShadowPayer) && exp.payers.isNotEmpty)) {
+      final payersJson =
+          jsonEncode(exp.payers.map((p) => p.toJson()).toList());
+      notesPayload = appendNoteTag(notesPayload, '[FS_PAYERS: $payersJson]');
+    } else if (isShadowPrimaryPayer && exp.totalAmount > 0) {
+      final payersJson = jsonEncode([
+        ExpensePayer(userId: exp.paidByUserId, amount: exp.totalAmount).toJson()
+      ]);
+      notesPayload = appendNoteTag(notesPayload, '[FS_PAYERS: $payersJson]');
+    }
+
+    final expId = isUuid(exp.id) ? exp.id : const Uuid().v4();
+    final cleanCategory = exp.category.trim().toLowerCase();
+
+    final List<Map<String, dynamic>> splitRows = [];
+    final List<Map<String, dynamic>> shadowSplits = [];
+
+    for (final split in exp.splits) {
+      if (isUuid(split.userId) && validMemberUserIds.contains(split.userId)) {
+        splitRows.add({
+          'expense_id': expId,
+          'user_id': split.userId,
+          'amount': split.amount,
+          if (split.percentage != null) 'percentage': split.percentage,
+        });
+      } else {
+        shadowSplits.add(split.toJson());
+      }
+    }
+
+    if (shadowSplits.isNotEmpty) {
+      final shadowJson = jsonEncode(shadowSplits);
+      notesPayload =
+          appendNoteTag(notesPayload, '[FS_SHADOW_SPLITS: $shadowJson]');
+    }
+
+    final expenseRow = <String, dynamic>{
+      'id': expId,
+      'cohort_id': cohortId,
+      'title': exp.title,
+      'category': cleanCategory,
+      'custom_icon': exp.customIcon,
+      'total_amount': exp.totalAmount,
+      'currency': exp.currency,
+      'paid_by_user_id': paidByUserId,
+      'split_type': 'exact',
+      'receipt_url': exp.receiptUrl,
+      'notes': notesPayload,
+      'created_at': exp.createdAt.toIso8601String(),
+    };
+
+    return (expenseRow: expenseRow, splitRows: splitRows);
   }
 
   /// Updates an existing expense and refreshes its splits

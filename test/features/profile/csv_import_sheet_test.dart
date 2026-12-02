@@ -458,4 +458,86 @@ void main() {
     final saved = cacheService.getCachedExpenses('group_cloud_2');
     expect(saved.length, 2);
   });
+
+  testWidgets('CsvImportSheet excludes Total balance footer row and supports Back navigation',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    final deletedGroup = testGroup4Members.copyWith(
+      id: 'group_deleted',
+      name: 'Archived Deleted Group',
+      isDeleted: true,
+    );
+
+    const csvWithSummaryRow = '''$sampleCsv
+2026-10-12,Total balance, , ,INR,1978.50,826.50,-2265.00,-540.00
+''';
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUserNotifier(testUser)),
+          groupsProvider.overrideWith(() => _MockGroupsNotifier([deletedGroup, testGroup4Members])),
+          groupExpensesProvider('group_existing_2')
+              .overrideWith(() => _MockGroupExpensesNotifier('group_existing_2', [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: ElevatedButton(
+                  onPressed: () => CsvImportSheet.show(ctx),
+                  child: const Text('Open Dropdown Import'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open Dropdown Import'));
+    await tester.pumpAndSettle();
+
+    // Deleted group should NOT be auto-selected; active cloud group should appear
+    expect(find.text('Goa Trip 2026'), findsOneWidget);
+    expect(find.text('Archived Deleted Group'), findsNothing);
+
+    final pasteAccordion = find.text('Or paste CSV text directly');
+    await tester.ensureVisible(pasteAccordion);
+    await tester.tap(pasteAccordion);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), csvWithSummaryRow);
+    await tester.pumpAndSettle();
+
+    final previewBtn = find.text('Preview Pasted CSV');
+    await tester.ensureVisible(previewBtn);
+    await tester.tap(previewBtn);
+    await tester.pumpAndSettle();
+
+    // Summary row must be excluded (5 expenses, NOT 6)
+    expect(find.text('Import History into Goa Trip 2026 (5 Expenses)'), findsOneWidget);
+
+    // Tap Back to CSV / Group Selection and confirm we return to Step 0
+    final backBtn = find.text('Back to CSV / Group Selection');
+    await tester.ensureVisible(backBtn);
+    await tester.tap(backBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('TARGET CLOUD GROUP'), findsOneWidget);
+    expect(find.text('MAP CSV MEMBERS TO GROUP ROSTER'), findsNothing);
+  });
 }

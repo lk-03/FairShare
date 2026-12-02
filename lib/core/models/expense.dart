@@ -131,10 +131,24 @@ class Expense {
       }
     }
 
-    // Decode [FS_PAYERS: ...] if rawPayers was not found (e.g. from Supabase text column)
-    if (rawNotes != null && rawNotes.contains('[FS_PAYERS:')) {
-      final regExp = RegExp(r'\[FS_PAYERS:\s*(.*?)\]', dotAll: true);
-      final match = regExp.firstMatch(rawNotes);
+    String? parsedPaidByName =
+        json['paid_by_name'] as String? ?? json['paidByName'] as String?;
+
+    // Decode [Original Payer: ...] if present in notes
+    if (cleanNotes != null && cleanNotes.contains('[Original Payer:')) {
+      final regExp = RegExp(r'\[Original Payer:\s*([^\]]+)\]');
+      final match = regExp.firstMatch(cleanNotes);
+      if (match != null) {
+        parsedPaidByName ??= match.group(1)?.trim();
+        cleanNotes = cleanNotes.replaceAll(regExp, '').trim();
+        if (cleanNotes.isEmpty) cleanNotes = null;
+      }
+    }
+
+    // Decode [FS_PAYERS: [...]] if rawPayers was not found (e.g. from Supabase text column)
+    if (cleanNotes != null && cleanNotes.contains('[FS_PAYERS:')) {
+      final regExp = RegExp(r'\[FS_PAYERS:\s*(\[.*?\])\]', dotAll: true);
+      final match = regExp.firstMatch(cleanNotes);
       if (match != null) {
         final payersJsonStr = match.group(1);
         if (payersJsonStr != null && parsedPayers.isEmpty) {
@@ -148,7 +162,33 @@ class Expense {
             }
           } catch (_) {}
         }
-        cleanNotes = rawNotes.replaceAll(regExp, '').trim();
+        cleanNotes = cleanNotes.replaceAll(regExp, '').trim();
+        if (cleanNotes.isEmpty) cleanNotes = null;
+      }
+    }
+
+    // Decode [FS_SHADOW_SPLITS: [...]] for settled shadow CSV participants
+    if (cleanNotes != null && cleanNotes.contains('[FS_SHADOW_SPLITS:')) {
+      final regExp = RegExp(r'\[FS_SHADOW_SPLITS:\s*(\[.*?\])\]', dotAll: true);
+      final match = regExp.firstMatch(cleanNotes);
+      if (match != null) {
+        final shadowJsonStr = match.group(1);
+        if (shadowJsonStr != null) {
+          try {
+            final decoded = jsonDecode(shadowJsonStr);
+            if (decoded is List) {
+              final existingIds = parsedSplits.map((s) => s.userId).toSet();
+              for (final item in decoded.whereType<Map<String, dynamic>>()) {
+                final shadowSplit = ExpenseSplit.fromJson(item);
+                if (!existingIds.contains(shadowSplit.userId)) {
+                  parsedSplits.add(shadowSplit);
+                  existingIds.add(shadowSplit.userId);
+                }
+              }
+            }
+          } catch (_) {}
+        }
+        cleanNotes = cleanNotes.replaceAll(regExp, '').trim();
         if (cleanNotes.isEmpty) cleanNotes = null;
       }
     }
@@ -156,9 +196,14 @@ class Expense {
     final totalAmt = (json['total_amount'] as num?)?.toDouble() ??
         (json['totalAmount'] as num?)?.toDouble() ??
         0.0;
-    final primaryPayerId = json['paid_by_user_id'] as String? ??
+    var primaryPayerId = json['paid_by_user_id'] as String? ??
         json['paidByUserId'] as String? ??
         '';
+
+    // When a shadow payer was proxied to a real UUID in DB, restore virtual payer ID in memory
+    if (parsedPayers.length == 1 && parsedPayers.first.userId.isNotEmpty) {
+      primaryPayerId = parsedPayers.first.userId;
+    }
 
     // If payers list is empty but primary payer exists, initialize default single payer
     if (parsedPayers.isEmpty && primaryPayerId.isNotEmpty && totalAmt > 0) {
@@ -194,7 +239,7 @@ class Expense {
           : (json['updatedAt'] != null
               ? DateTime.tryParse(json['updatedAt'].toString()) ?? DateTime.now()
               : DateTime.now()),
-      paidByName: json['paid_by_name'] as String? ?? json['paidByName'] as String?,
+      paidByName: parsedPaidByName,
     );
   }
 
