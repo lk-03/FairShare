@@ -313,13 +313,19 @@ class AuthRepository {
 
   /// Signs out of all providers and clears local data
   Future<void> signOut() async {
-    try {
-      await GoogleSignIn.instance.signOut();
-    } catch (_) {}
+    if (!kIsWeb) {
+      try {
+        await GoogleSignIn.instance
+            .signOut()
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    }
 
     if (supabaseService.isConfigured) {
       try {
-        await supabaseService.client.auth.signOut();
+        await supabaseService.client.auth
+            .signOut()
+            .timeout(const Duration(seconds: 3));
       } catch (_) {}
     }
 

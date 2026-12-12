@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -103,33 +104,7 @@ class CurrentUserNotifier extends Notifier<UserProfile?> {
     });
 
     final cache = ref.watch(localCacheServiceProvider);
-    final user = cache.getCurrentUser();
-    if (user != null) {
-      _subscribeToProfileChanges(user.id);
-      PushNotificationService.syncDeviceToken(user.id);
-      // Background refresh so if profile was updated on another client (e.g. web),
-      // mobile gets the fresh data from Supabase immediately on boot!
-      Future.microtask(() async {
-        try {
-          await refresh();
-        } catch (_) {}
-      });
-      return user;
-    }
-
     final authRepo = ref.watch(authRepositoryProvider);
-    final currentAuth = authRepo.currentAuthUser;
-    if (currentAuth != null) {
-      Future.microtask(() async {
-        try {
-          final synced = await authRepo.syncProfileFromAuthUser(currentAuth);
-          await ref.read(onboardingProvider.notifier).completeOnboarding();
-          state = synced;
-          _subscribeToProfileChanges(synced.id);
-          PushNotificationService.syncDeviceToken(synced.id);
-        } catch (_) {}
-      });
-    }
 
     ref.listen<AsyncValue<AuthState>>(authStateProvider, (prev, next) {
       final authUser = next.value?.session?.user;
@@ -148,6 +123,33 @@ class CurrentUserNotifier extends Notifier<UserProfile?> {
         state = null;
       }
     });
+
+    final user = cache.getCurrentUser();
+    if (user != null) {
+      _subscribeToProfileChanges(user.id);
+      PushNotificationService.syncDeviceToken(user.id);
+      // Background refresh so if profile was updated on another client (e.g. web),
+      // mobile gets the fresh data from Supabase immediately on boot!
+      Future.microtask(() async {
+        try {
+          await refresh();
+        } catch (_) {}
+      });
+      return user;
+    }
+
+    final currentAuth = authRepo.currentAuthUser;
+    if (currentAuth != null) {
+      Future.microtask(() async {
+        try {
+          final synced = await authRepo.syncProfileFromAuthUser(currentAuth);
+          await ref.read(onboardingProvider.notifier).completeOnboarding();
+          state = synced;
+          _subscribeToProfileChanges(synced.id);
+          PushNotificationService.syncDeviceToken(synced.id);
+        } catch (_) {}
+      });
+    }
 
     return null;
   }
@@ -320,8 +322,11 @@ class CurrentUserNotifier extends Notifier<UserProfile?> {
   Future<void> signOut() async {
     _unsubscribeProfileChanges();
     final currentId = state?.id;
-    if (currentId != null) {
-      await PushNotificationService.clearDeviceToken(currentId);
+    if (currentId != null && !kIsWeb) {
+      try {
+        await PushNotificationService.clearDeviceToken(currentId)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {}
     }
     final authRepo = ref.read(authRepositoryProvider);
     await authRepo.signOut();

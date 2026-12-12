@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fairshare/config/theme/app_theme.dart';
 import 'package:fairshare/core/models/group.dart';
@@ -331,5 +332,59 @@ void main() {
 
     expect(find.byType(AlertDialog), findsNothing);
     expect(cacheService.getCurrentUser(), isNull);
+  });
+
+  testWidgets('desktop Log Out clears session, resets onboarding, and routes to /welcome',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await cacheService.setOnboardingCompleted(true);
+
+    final router = GoRouter(
+      initialLocation: '/profile',
+      routes: [
+        GoRoute(
+          path: '/profile',
+          builder: (_, _) => const ProfileScreen(),
+        ),
+        GoRoute(
+          path: '/welcome',
+          builder: (_, _) => const Scaffold(body: Text('Welcome Route Reached')),
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          groupsProvider.overrideWith(
+            () => _MockGroupsNotifier([testCloudGroup]),
+          ),
+        ],
+        child: MaterialApp.router(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          routerConfig: router,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Log Out'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Log Out'));
+    await tester.pumpAndSettle();
+
+    expect(cacheService.getCurrentUser(), isNull);
+    expect(cacheService.hasCompletedOnboarding, isFalse);
+    expect(find.text('Welcome Route Reached'), findsOneWidget);
   });
 }

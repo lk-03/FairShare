@@ -50,12 +50,22 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Resolve Web CalVer Version
+        run: |
+          DATE_VERSION=$(date +'%Y.%m.%d')
+          BUILD_NUM=${{ github.run_number }}
+          APP_VERSION="${DATE_VERSION}.${BUILD_NUM}"
+          sed -i "s/^version: .*/version: ${DATE_VERSION}+${BUILD_NUM}/" pubspec.yaml
+          echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
+          echo "Deploying Web version: $APP_VERSION"
+
       - name: Verify Code Quality
         run: flutter analyze --no-fatal-infos
 
       - name: Build Flutter Web
         run: |
-          flutter build web --release \
+          flutter build web --release --pwa-strategy=none \
+            --dart-define=APP_VERSION="${{ env.APP_VERSION }}" \
             --dart-define=SUPABASE_URL="${{ secrets.SUPABASE_URL || secrets.EXPO_PUBLIC_SUPABASE_URL }}" \
             --dart-define=SUPABASE_ANON_KEY="${{ secrets.SUPABASE_ANON_KEY || secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}" \
             --dart-define=GEMINI_API_KEY="${{ secrets.GEMINI_API_KEY || secrets.EXPO_PUBLIC_GEMINI_API_KEY }}" \

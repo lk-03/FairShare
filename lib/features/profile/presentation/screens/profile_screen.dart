@@ -62,9 +62,11 @@ class ProfileScreen extends ConsumerWidget {
           ),
           TextButton(
             onPressed: () async {
+              final userNotifier = ref.read(currentUserProvider.notifier);
+              final onboardingNotifier = ref.read(onboardingProvider.notifier);
               Navigator.of(ctx).pop();
-              await ref.read(currentUserProvider.notifier).signOut();
-              await ref.read(onboardingProvider.notifier).resetOnboarding();
+              await userNotifier.signOut();
+              await onboardingNotifier.resetOnboarding();
               if (context.mounted) {
                 try {
                   context.go('/welcome');
