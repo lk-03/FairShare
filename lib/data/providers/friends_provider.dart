@@ -187,6 +187,17 @@ class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
     }
   }
 
+  Future<Expense> updateExpense(Expense expense) async {
+    final repo = ref.read(expenseRepositoryProvider);
+    final effective = expense.copyWith(friendshipId: _friendshipId);
+    final saved = await repo.updateExpense(effective);
+    final current = state.value ?? [];
+    state = AsyncValue.data(
+      current.map((e) => e.id == saved.id ? saved : e).toList(),
+    );
+    return saved;
+  }
+
   Future<void> deleteExpense(String expenseId) async {
     final repo = ref.read(expenseRepositoryProvider);
     await repo.deleteFriendExpense(expenseId, _friendshipId);

@@ -64,7 +64,7 @@ class AppConfig {
   }
 
   static const String defaultGithubRepo = 'lk-03/FairShare';
-  static const String defaultAppVersion = '2026.12.02.27';
+  static const String defaultAppVersion = '2026.12.14.28';
   static String _runtimeAppVersion = defaultAppVersion;
   static String get appVersion {
     const envVersion = String.fromEnvironment('APP_VERSION');

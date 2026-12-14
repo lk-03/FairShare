@@ -127,6 +127,64 @@ void main() {
     expect(find.text('Sam Altman'), findsOneWidget);
     expect(find.text('₹600.00'), findsWidgets);
   });
+
+  testWidgets('ExpenseDetailsSheet watches live provider splits and shows share counts cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    final staleSnapshot = testExpense.copyWith(
+      totalAmount: 230.0,
+      splitType: SplitType.shares,
+      splits: const [ExpenseSplit(userId: 'user_sam', amount: 100.0)],
+    );
+
+    final updatedExpense = testExpense.copyWith(
+      totalAmount: 300.0,
+      splitType: SplitType.shares,
+      splits: const [
+        ExpenseSplit(userId: 'user_1', amount: 200.0, shares: 2.0),
+        ExpenseSplit(userId: 'user_sam', amount: 100.0, shares: 1.0),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1')
+              .overrideWith(() => _MockExpenses('cohort_test_1', [updatedExpense])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: Scaffold(
+            body: ExpenseDetailsSheet(
+              cohortId: 'cohort_test_1',
+              expense: staleSnapshot,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Renders live updated data (not stale ₹230 / single ₹100 split)
+    expect(find.text('₹300.00'), findsOneWidget);
+    expect(find.text('SPLIT BREAKDOWN (SHARES)'), findsOneWidget);
+    expect(find.textContaining('2 shares'), findsOneWidget);
+    expect(find.text('1 share'), findsOneWidget);
+    expect(find.text('₹200.00'), findsOneWidget);
+    expect(find.text('₹100.00'), findsOneWidget);
+  });
 }
 
 class _MockCurrentUser extends CurrentUserNotifier {

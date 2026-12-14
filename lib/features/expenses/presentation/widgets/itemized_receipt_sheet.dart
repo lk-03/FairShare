@@ -221,6 +221,12 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primaryBtnBg = isDark ? colors.cyan : const Color(0xFF0369A1);
+    final primaryBtnFg = isDark ? colors.screen : Colors.white;
+    final subtleOnElevated =
+        isDark ? colors.textSecondary : colors.textMain.withValues(alpha: 0.72);
     final mediaQuery = MediaQuery.of(context);
     final availableHeight = mediaQuery.size.height - mediaQuery.padding.top;
 
@@ -229,14 +235,10 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
         maxHeight: availableHeight * 0.92,
       ),
       margin: const EdgeInsets.only(top: 8),
-      decoration: const BoxDecoration(
-        color: AppColors.surfaceDim,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(
-          top: BorderSide(color: AppColors.borderSubtle, width: 1),
-          left: BorderSide(color: AppColors.borderSubtle, width: 1),
-          right: BorderSide(color: AppColors.borderSubtle, width: 1),
-        ),
+      decoration: BoxDecoration(
+        color: colors.surfaceElevated,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border.all(color: colors.border, width: 1),
       ),
       child: SafeArea(
         top: false,
@@ -250,7 +252,7 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                 width: 40,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: AppColors.borderFocus,
+                  color: colors.border,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -258,39 +260,42 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
 
             // Header
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
-                        onPressed: () {
-                          _selectedImageBytes = null;
-                          Navigator.of(context).pop();
-                        },
-                        visualDensity: VisualDensity.compact,
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: Icon(Icons.close_rounded, color: colors.textSecondary),
+                    onPressed: () {
+                      _selectedImageBytes = null;
+                      Navigator.of(context).pop();
+                    },
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      'Scan Receipt',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: colors.textMain,
                       ),
-                      const SizedBox(width: 4),
-                      const Text(
-                        'Scan Receipt',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                   if (_parsedData != null)
                     TextButton.icon(
                       onPressed: _applyResult,
-                      icon: const Icon(Icons.check_rounded, color: AppColors.emerald, size: 20),
-                      label: const Text(
+                      icon: Icon(
+                        Icons.check_rounded,
+                        color: colors.emerald,
+                        size: 20,
+                      ),
+                      label: Text(
                         'Apply',
                         style: TextStyle(
-                          color: AppColors.emerald,
+                          color: colors.emerald,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -305,27 +310,27 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                 padding: const EdgeInsets.all(24),
                 child: Column(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.document_scanner_rounded,
                       size: 64,
-                      color: AppColors.primaryTeal,
+                      color: colors.cyan,
                     ),
                     const SizedBox(height: 14),
-                    const Text(
+                    Text(
                       'AI Receipt Scanner',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.textPrimary,
+                        color: colors.textMain,
                       ),
                     ),
                     const SizedBox(height: 6),
-                    const Text(
+                    Text(
                       'Take a photo or upload a receipt to auto-extract items, taxes, and amounts with Gemini Vision. Zero cloud persistence.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 13,
-                        color: AppColors.textSecondary,
+                        color: subtleOnElevated,
                         height: 1.4,
                       ),
                     ),
@@ -338,8 +343,9 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                             icon: const Icon(Icons.photo_camera_rounded, size: 20),
                             label: const Text('Take Photo'),
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primaryTeal,
-                              foregroundColor: AppColors.surfaceDim,
+                              backgroundColor: primaryBtnBg,
+                              foregroundColor: primaryBtnFg,
+                              minimumSize: const Size(0, 48),
                               padding: const EdgeInsets.symmetric(vertical: 14),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(14),
@@ -355,8 +361,9 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                             icon: const Icon(Icons.photo_library_rounded, size: 20),
                             label: const Text('From Gallery'),
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.textPrimary,
-                              side: const BorderSide(color: AppColors.borderSubtle),
+                              foregroundColor: colors.textMain,
+                              side: BorderSide(color: colors.border),
+                              minimumSize: const Size(0, 48),
                               padding: const EdgeInsets.symmetric(vertical: 14),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(14),
@@ -369,24 +376,37 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                     ),
                     if (_errorMessage != null) ...[
                       const SizedBox(height: 16),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppColors.rose.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.rose.withValues(alpha: 0.3)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.error_outline_rounded, color: AppColors.rose, size: 20),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _errorMessage!,
-                                style: const TextStyle(color: AppColors.rose, fontSize: 12),
-                              ),
+                      Semantics(
+                        container: true,
+                        liveRegion: true,
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: colors.crimson.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: colors.crimson.withValues(alpha: 0.45),
                             ),
-                          ],
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.error_outline_rounded,
+                                color: colors.crimson,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _errorMessage!,
+                                  style: TextStyle(
+                                    color: colors.textMain,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ],
@@ -396,24 +416,30 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
 
             // Loading state
             if (_isLoading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 48, horizontal: 24),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(vertical: 48, horizontal: 24),
                 child: Column(
                   children: [
-                    CircularProgressIndicator(color: AppColors.primaryTeal),
-                    SizedBox(height: 20),
+                    CircularProgressIndicator(color: colors.cyan),
+                    const SizedBox(height: 20),
                     Text(
                       'Analyzing receipt with Gemini Vision...',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                        color: colors.textMain,
                       ),
                     ),
-                    SizedBox(height: 8),
+                    const SizedBox(height: 8),
                     Text(
                       'Extracting vendor, line items, taxes, and totals in memory',
-                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.textSecondary,
+                      ),
                     ),
                   ],
                 ),
@@ -423,24 +449,25 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
             if (_parsedData != null)
               Expanded(
                 child: ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
                   children: [
                     // Vendor & Total Header Card
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: AppColors.surfaceCard,
+                        color: colors.surface,
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.borderSubtle),
+                        border: Border.all(color: colors.border),
                       ),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           if (_selectedImageBytes != null) ...[
                             ClipRRect(
                               borderRadius: BorderRadius.circular(10),
                               child: Image.memory(
                                 _selectedImageBytes!,
+                                semanticLabel: 'Uploaded receipt preview',
                                 width: 44,
                                 height: 44,
                                 fit: BoxFit.cover,
@@ -454,31 +481,41 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                               children: [
                                 Text(
                                   _parsedData!.merchantName,
-                                  style: const TextStyle(
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
                                     fontSize: 18,
                                     fontWeight: FontWeight.w800,
-                                    color: AppColors.textPrimary,
+                                    color: colors.textMain,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
                                   '${_parsedData!.date} · ${_parsedData!.category.toUpperCase()}',
-                                  style: const TextStyle(
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                     letterSpacing: 0.5,
-                                    color: AppColors.textMuted,
+                                    color: colors.textSecondary,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          Text(
-                            CurrencyFormatter.format(_parsedData!.totalAmount),
-                            style: const TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.primaryTeal,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            fit: FlexFit.loose,
+                            child: Text(
+                              CurrencyFormatter.format(_parsedData!.totalAmount),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: colors.cyan,
+                              ),
                             ),
                           ),
                         ],
@@ -486,63 +523,70 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                     ),
                     const SizedBox(height: 16),
 
-                    // Tax & Fee Distribution Toggle (if members are present and there are extra charges)
+                    // Tax & Fee Distribution Toggle
                     if (widget.members.isNotEmpty) ...[
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.borderSubtle),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
                         ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: colors.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
                                     'Tax & Surcharges',
                                     style: TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w700,
-                                      color: AppColors.textPrimary,
+                                      color: colors.textMain,
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    _taxMode == TaxDistributionMode.proportional
-                                        ? 'Split by item share'
-                                        : 'Split equally',
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      color: AppColors.textSecondary,
+                                ),
+                                Text(
+                                  _taxMode == TaxDistributionMode.proportional
+                                      ? 'Split by item share'
+                                      : 'Split equally',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: colors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<TaxDistributionMode>(
+                                segments: const [
+                                  ButtonSegment(
+                                    value: TaxDistributionMode.proportional,
+                                    label: Text(
+                                      'Proportional',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                  ButtonSegment(
+                                    value: TaxDistributionMode.equal,
+                                    label: Text(
+                                      'Equal',
+                                      style: TextStyle(fontSize: 12),
                                     ),
                                   ),
                                 ],
-                              ),
-                            ),
-                            SegmentedButton<TaxDistributionMode>(
-                              segments: const [
-                                ButtonSegment(
-                                  value: TaxDistributionMode.proportional,
-                                  label: Text('Proportional', style: TextStyle(fontSize: 11)),
-                                ),
-                                ButtonSegment(
-                                  value: TaxDistributionMode.equal,
-                                  label: Text('Equal', style: TextStyle(fontSize: 11)),
-                                ),
-                              ],
-                              selected: {_taxMode},
-                              onSelectionChanged: (val) {
-                                if (val.isNotEmpty) {
-                                  setState(() => _taxMode = val.first);
-                                }
-                              },
-                              style: ButtonStyle(
-                                visualDensity: VisualDensity.compact,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                selected: {_taxMode},
+                                onSelectionChanged: (val) {
+                                  if (val.isNotEmpty) {
+                                    setState(() => _taxMode = val.first);
+                                  }
+                                },
                               ),
                             ),
                           ],
@@ -555,22 +599,26 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'LINE ITEMS (${_parsedData!.items.length})',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.8,
-                            color: AppColors.textMuted,
+                        Expanded(
+                          child: Text(
+                            'LINE ITEMS (${_parsedData!.items.length})',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                              color: colors.textSecondary,
+                            ),
                           ),
                         ),
                         if (_parsedData!.tax > 0)
                           Text(
                             'Tax: ${CurrencyFormatter.format(_parsedData!.tax)}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: AppColors.textSecondary,
+                              color: colors.textSecondary,
                             ),
                           ),
                       ],
@@ -581,101 +629,122 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                     ..._parsedData!.items.asMap().entries.map((entry) {
                       final idx = entry.key;
                       final item = entry.value;
-                      final assigned = _itemAssignments[idx] ?? widget.members.map((m) => m.userId).toSet();
-                      final isAllSelected = widget.members.isNotEmpty && assigned.length == widget.members.length;
-                      final shareCount = assigned.isNotEmpty ? assigned.length : widget.members.length;
-                      final perPersonShare = shareCount > 0 ? item.price / shareCount : item.price;
+                      final assigned = _itemAssignments[idx] ??
+                          widget.members.map((m) => m.userId).toSet();
+                      final isAllSelected = widget.members.isNotEmpty &&
+                          assigned.length == widget.members.length;
+                      final shareCount =
+                          assigned.isNotEmpty ? assigned.length : widget.members.length;
+                      final perPersonShare =
+                          shareCount > 0 ? item.price / shareCount : item.price;
 
                       return Container(
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: AppColors.surface,
+                          color: colors.surface,
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.borderSubtle),
+                          border: Border.all(color: colors.border),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            // Item name & price row
                             Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Expanded(
                                   child: Text(
                                     '${item.quantity > 1 ? "${item.quantity}x " : ""}${item.name}',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w600,
-                                      color: AppColors.textPrimary,
+                                      color: colors.textMain,
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 Text(
                                   CurrencyFormatter.format(item.price),
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.w700,
-                                    color: AppColors.textPrimary,
+                                    color: colors.textMain,
                                   ),
                                 ),
                               ],
                             ),
-
-                            // If members are available, render assignment chips and share calculation
                             if (widget.members.isNotEmpty) ...[
                               const SizedBox(height: 6),
                               Text(
                                 isAllSelected
                                     ? '${CurrencyFormatter.format(perPersonShare)} each · Shared by all (${widget.members.length})'
                                     : '${CurrencyFormatter.format(perPersonShare)} each · $shareCount member${shareCount == 1 ? "" : "s"}',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11,
-                                  color: AppColors.primaryTeal,
+                                  color: colors.cyan,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
                               const SizedBox(height: 8),
                               Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
+                                spacing: 8,
+                                runSpacing: 8,
                                 children: [
-                                  // Quick "All" chip
-                                  FilterChip(
-                                    label: const Text('All', style: TextStyle(fontSize: 11)),
-                                    selected: isAllSelected,
-                                    onSelected: (_) => _toggleAllAssignment(idx),
-                                    visualDensity: VisualDensity.compact,
-                                    backgroundColor: AppColors.surfaceCard,
-                                    selectedColor: AppColors.primaryTeal.withValues(alpha: 0.2),
-                                    checkmarkColor: AppColors.primaryTeal,
-                                    labelStyle: TextStyle(
-                                      color: isAllSelected ? AppColors.primaryTeal : AppColors.textSecondary,
-                                      fontWeight: isAllSelected ? FontWeight.w700 : FontWeight.w500,
+                                  Semantics(
+                                    label: 'Assign all members to ${item.name}',
+                                    child: FilterChip(
+                                      label: const Text(
+                                        'All',
+                                        style: TextStyle(fontSize: 12),
+                                      ),
+                                      selected: isAllSelected,
+                                      onSelected: (_) => _toggleAllAssignment(idx),
+                                      backgroundColor: colors.surfaceElevated,
+                                      selectedColor:
+                                          colors.cyan.withValues(alpha: 0.2),
+                                      checkmarkColor: colors.cyan,
+                                      labelStyle: TextStyle(
+                                        color: isAllSelected
+                                            ? colors.cyan
+                                            : colors.textSecondary,
+                                        fontWeight: isAllSelected
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                      ),
                                     ),
                                   ),
-                                  // Individual Member Chips
                                   ...widget.members.map((m) {
                                     final isSelected = assigned.contains(m.userId);
                                     final firstName = m.displayName.split(' ').first;
 
-                                    return FilterChip(
-                                      avatar: UserAvatar(
-                                        radius: 10,
-                                        name: m.displayName,
-                                        avatarUrl: m.avatarUrl,
-                                        userId: m.userId,
-                                      ),
-                                      label: Text(firstName, style: const TextStyle(fontSize: 11)),
-                                      selected: isSelected,
-                                      onSelected: (_) => _toggleMemberAssignment(idx, m.userId),
-                                      visualDensity: VisualDensity.compact,
-                                      backgroundColor: AppColors.surfaceCard,
-                                      selectedColor: AppColors.primaryTeal.withValues(alpha: 0.2),
-                                      checkmarkColor: AppColors.primaryTeal,
-                                      labelStyle: TextStyle(
-                                        color: isSelected ? AppColors.primaryTeal : AppColors.textSecondary,
-                                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                                    return Semantics(
+                                      label:
+                                          'Assign ${m.displayName} to ${item.name}',
+                                      child: FilterChip(
+                                        avatar: UserAvatar(
+                                          radius: 10,
+                                          name: m.displayName,
+                                          avatarUrl: m.avatarUrl,
+                                          userId: m.userId,
+                                        ),
+                                        label: Text(
+                                          firstName,
+                                          style: const TextStyle(fontSize: 12),
+                                        ),
+                                        selected: isSelected,
+                                        onSelected: (_) =>
+                                            _toggleMemberAssignment(idx, m.userId),
+                                        backgroundColor: colors.surfaceElevated,
+                                        selectedColor:
+                                            colors.cyan.withValues(alpha: 0.2),
+                                        checkmarkColor: colors.cyan,
+                                        labelStyle: TextStyle(
+                                          color: isSelected
+                                              ? colors.cyan
+                                              : colors.textSecondary,
+                                          fontWeight: isSelected
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
                                       ),
                                     );
                                   }),
@@ -698,88 +767,102 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                           taxMode: _taxMode,
                         );
 
-                        return Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceCard,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppColors.borderSubtle),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  const Text(
-                                    'CALCULATED ITEM SPLITS',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: 0.8,
-                                      color: AppColors.textMuted,
+                        return Semantics(
+                          container: true,
+                          liveRegion: true,
+                          child: Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: colors.surface,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: colors.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        'CALCULATED ITEM SPLITS',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.8,
+                                          color: colors.textSecondary,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    'Exact total: ${CurrencyFormatter.format(_parsedData!.totalAmount)}',
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.emerald,
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        'Exact total: ${CurrencyFormatter.format(_parsedData!.totalAmount)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.emerald,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              ...liveSplits.map((s) {
-                                final member = widget.members.firstWhere(
-                                  (m) => m.userId == s.userId,
-                                  orElse: () => widget.members.first,
-                                );
-                                return Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 4),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Row(
-                                          children: [
-                                            UserAvatar(
-                                              radius: 12,
-                                              name: member.displayName,
-                                              avatarUrl: member.avatarUrl,
-                                              userId: member.userId,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: Text(
-                                                member.displayName,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: AppColors.textPrimary,
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                ...liveSplits.map((s) {
+                                  final member = widget.members.firstWhere(
+                                    (m) => m.userId == s.userId,
+                                    orElse: () => widget.members.first,
+                                  );
+                                  return Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 4),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Row(
+                                            children: [
+                                              UserAvatar(
+                                                radius: 12,
+                                                name: member.displayName,
+                                                avatarUrl: member.avatarUrl,
+                                                userId: member.userId,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  member.displayName,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: colors.textMain,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        CurrencyFormatter.format(s.amount),
-                                        style: const TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w700,
-                                          color: AppColors.textPrimary,
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          CurrencyFormatter.format(s.amount),
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700,
+                                            color: colors.textMain,
+                                          ),
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              }),
-                            ],
+                                      ],
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ),
                           ),
                         );
                       }),
@@ -796,8 +879,9 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                             : 'Use These Receipt Details',
                       ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primaryTeal,
-                        foregroundColor: AppColors.surfaceDim,
+                        backgroundColor: primaryBtnBg,
+                        foregroundColor: primaryBtnFg,
+                        minimumSize: const Size(double.infinity, 50),
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
@@ -818,8 +902,9 @@ class _ItemizedReceiptSheetState extends ConsumerState<ItemizedReceiptSheet> {
                         });
                       },
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.textSecondary,
-                        side: const BorderSide(color: AppColors.borderSubtle),
+                        foregroundColor: colors.textSecondary,
+                        side: BorderSide(color: colors.border),
+                        minimumSize: const Size(double.infinity, 48),
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),

@@ -382,4 +382,107 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('Shares mode persists share counts on result and restores them on reopen',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    AdjustSplitResult? result;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(brightness: Brightness.dark),
+        home: Scaffold(
+          body: AdjustSplitSheet(
+            members: [member1, member2],
+            totalAmount: 300.0,
+            initialSplitType: SplitType.shares,
+            initialSplits: const [
+              ExpenseSplit(userId: 'usr_1', amount: 200.0, shares: 2.0),
+              ExpenseSplit(userId: 'usr_2', amount: 100.0, shares: 1.0),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Restored share values: Alice=2, Bob=1
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('3 total shares'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.add).first);
+    await tester.pumpAndSettle();
+    expect(find.text('4 total shares'), findsOneWidget);
+
+    // Pop via Navigator check icon inside modal route test
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(brightness: Brightness.light),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () async {
+                result = await AdjustSplitSheet.show(
+                  ctx,
+                  members: [member1, member2],
+                  totalAmount: 300.0,
+                  initialSplitType: SplitType.shares,
+                  initialSplits: const [
+                    ExpenseSplit(userId: 'usr_1', amount: 200.0, shares: 2.0),
+                    ExpenseSplit(userId: 'usr_2', amount: 100.0, shares: 1.0),
+                  ],
+                );
+              },
+              child: const Text('Reopen Split'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Reopen Split'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    await tester.pumpAndSettle();
+
+    expect(result, isNotNull);
+    expect(result!.splits[0].shares, 2.0);
+    expect(result!.splits[1].shares, 1.0);
+  });
+
+  testWidgets('AdjustSplitSheet meets accessibility guidelines', (tester) async {
+    final handle = tester.ensureSemantics();
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(brightness: Brightness.dark),
+        home: Scaffold(
+          body: AdjustSplitSheet(
+            members: [member1, member2],
+            totalAmount: 500.0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    try {
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(textContrastGuideline));
+    } finally {
+      handle.dispose();
+    }
+  });
 }

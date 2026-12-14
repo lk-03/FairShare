@@ -6,6 +6,7 @@ import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/expense.dart';
 import '../../../../core/models/group.dart';
 import '../../../../core/models/group_member.dart';
+import '../../../../core/utils/csv_member_remapper.dart';
 import '../../../../core/widgets/avatar_picker_modal.dart';
 import '../../../../core/widgets/category_icon.dart';
 import '../../../../core/widgets/group_avatar.dart';
@@ -15,6 +16,7 @@ import '../../../../data/providers/expenses_provider.dart';
 import '../../../../data/providers/groups_provider.dart';
 import '../../../profile/presentation/widgets/csv_import_sheet.dart';
 import '../widgets/add_friends_to_group_sheet.dart';
+import '../widgets/reassign_csv_members_sheet.dart';
 
 class GroupSettingsScreen extends ConsumerStatefulWidget {
   final String groupId;
@@ -789,6 +791,9 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
 
     final currentUser = ref.watch(currentUserProvider);
     final members = ref.watch(groupMembersProvider(group.id));
+    final expenses = ref.watch(groupExpensesProvider(group.id)).value ?? [];
+    final importedCount =
+        expenses.where((e) => !e.isDeleted && CsvMemberRemapper.isImportedExpense(e)).length;
     final memberBalances = ref.watch(groupMemberBalancesProvider(group.id));
     final trashExpenses = ref.watch(groupTrashExpensesProvider(group.id));
     final myBalance = currentUser?.id != null ? (memberBalances[currentUser!.id] ?? 0.0) : 0.0;
@@ -880,7 +885,7 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
                   colors: colors,
                 ),
                 const SizedBox(height: 12),
-                _buildImportCsvCard(group, colors),
+                _buildImportCsvCard(group, importedCount, colors),
 
                 const SizedBox(height: 28),
 
@@ -1394,7 +1399,7 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
     );
   }
 
-  Widget _buildImportCsvCard(Group group, AppThemeColors colors) {
+  Widget _buildImportCsvCard(Group group, int importedCount, AppThemeColors colors) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1462,6 +1467,32 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
               ),
             ),
           ),
+          if (importedCount > 0) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () =>
+                    ReassignCsvMembersSheet.show(context, group: group),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.cyan,
+                  side: BorderSide(color: colors.cyan.withValues(alpha: 0.45)),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                icon: const Icon(Icons.manage_accounts_outlined, size: 16),
+                label: Text(
+                  'Modify Imported Members ($importedCount txns)',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

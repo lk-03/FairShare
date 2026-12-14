@@ -333,8 +333,9 @@ void main() {
     await tester.tap(find.text('House Cart'));
     await tester.pumpAndSettle();
 
-    // Verify House Cart is active
+    // Verify House Cart is active and aligned near the top directly below tabs
     expect(find.byType(NeedsListView), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(NeedsListView)).dy, lessThan(220.0));
     expect(find.text('Oat Milk 1L'), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsNothing); // FAB hidden on House Cart tab
 

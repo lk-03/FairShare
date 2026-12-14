@@ -4,6 +4,7 @@ import 'package:fairshare/core/models/expense.dart';
 import 'package:fairshare/core/models/group.dart';
 import 'package:fairshare/core/models/need_item.dart';
 import 'package:fairshare/core/models/profile.dart';
+import 'package:fairshare/core/models/split.dart';
 import 'package:fairshare/data/local/local_cache_service.dart';
 import 'package:fairshare/data/repositories/group_repository.dart';
 import 'package:fairshare/data/repositories/expense_repository.dart';
@@ -213,6 +214,68 @@ void main() {
       await needsRepo.deleteSharedListItem('need_77', 'cohort_101');
       final afterDelete = await needsRepo.fetchSharedListItems('cohort_101');
       expect(afterDelete, isEmpty);
+    });
+
+    test('buildBatchExpensePayload persists created_at, shares/adjustment meta, shadow splits, and friendship_id cleanly', () {
+      const uid1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const uid2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const friendShipId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      final customDate = DateTime(2026, 9, 15, 14, 30);
+
+      final exp = Expense(
+        id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        cohortId: '',
+        friendshipId: friendShipId,
+        title: 'Backdated Concert',
+        category: 'event',
+        totalAmount: 300.0,
+        paidByUserId: uid1,
+        payers: const [ExpensePayer(userId: uid1, amount: 300.0)],
+        splitType: SplitType.shares,
+        splits: const [
+          ExpenseSplit(userId: uid1, amount: 200.0, shares: 2.0),
+          ExpenseSplit(userId: uid2, amount: 100.0, shares: 1.0),
+        ],
+        createdAt: customDate,
+        updatedAt: customDate,
+      );
+
+      final built = ExpenseRepository.buildBatchExpensePayload(
+        exp: exp,
+        cohortId: '',
+        friendshipId: friendShipId,
+        proxyUserId: uid1,
+        validMemberUserIds: {uid1, uid2},
+        preserveSplitType: true,
+      );
+
+      expect(built.expenseRow['friendship_id'], friendShipId);
+      expect(built.expenseRow.containsKey('cohort_id'), isFalse);
+      expect(built.expenseRow['split_type'], 'shares');
+      expect(built.expenseRow['created_at'], customDate.toIso8601String());
+      expect(
+        (built.expenseRow['notes'] as String).contains('[FS_SPLIT_META:'),
+        isTrue,
+      );
+
+      final rehydrated = Expense.fromJson({
+        ...built.expenseRow,
+        'splits': built.splitRows,
+      });
+      expect(rehydrated.splitType, SplitType.shares);
+      expect(rehydrated.splits[0].shares, 2.0);
+      expect(rehydrated.splits[1].shares, 1.0);
+      expect(rehydrated.notes, isNull);
+
+      // Verify [FS_SPLIT_TYPE: shares] fallback tag restores splitType cleanly
+      final fallbackRehydrated = Expense.fromJson({
+        ...built.expenseRow,
+        'split_type': 'exact',
+        'notes': '${built.expenseRow['notes']}\n[FS_SPLIT_TYPE: shares]',
+        'splits': built.splitRows,
+      });
+      expect(fallbackRehydrated.splitType, SplitType.shares);
+      expect(fallbackRehydrated.notes, isNull);
     });
   });
 }

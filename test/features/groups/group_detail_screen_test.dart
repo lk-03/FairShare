@@ -138,6 +138,12 @@ void main() {
     expect(find.textContaining('Paid by You'), findsOneWidget);
     expect(find.textContaining('total ₹1,200.00'), findsOneWidget);
     expect(find.text('Add Expense'), findsOneWidget);
+
+    // Top bar keeps only the 3-dot menu (no inline QR/Settings/Add-Friends icons)
+    expect(find.byIcon(Icons.more_vert_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.qr_code_rounded), findsNothing);
+    expect(find.byIcon(Icons.settings_outlined), findsNothing);
+    expect(find.byIcon(Icons.person_add_alt_1_rounded), findsNothing);
   });
 
   testWidgets('GroupDetailScreen allows swiping horizontally across tabs',

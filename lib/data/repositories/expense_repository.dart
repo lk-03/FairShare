@@ -6,6 +6,7 @@ import '../../core/models/split.dart';
 import '../../core/models/comment.dart';
 import '../../core/models/expense_shortcut.dart';
 import '../../core/models/profile.dart';
+import '../../core/utils/csv_member_remapper.dart';
 import '../local/local_cache_service.dart';
 import '../services/supabase_service.dart';
 import 'profile_repository.dart';
@@ -187,55 +188,61 @@ class ExpenseRepository {
     }
 
     try {
-      String? notesPayload = expense.notes;
-      if (expense.payers.length > 1) {
-        final payersJson = jsonEncode(expense.payers.map((p) => p.toJson()).toList());
-        final tag = '[FS_PAYERS: $payersJson]';
-        notesPayload = (notesPayload == null || notesPayload.isEmpty)
-            ? tag
-            : '$notesPayload\n$tag';
+      final resolved = await _resolveValidMemberIdsForExpense(
+        expense: expense,
+        is1on1: is1on1,
+      );
+
+      final built = buildBatchExpensePayload(
+        exp: expense,
+        cohortId: is1on1 ? '' : expense.cohortId,
+        friendshipId: is1on1 ? expense.friendshipId : null,
+        proxyUserId: resolved.currentUserId,
+        validMemberUserIds: resolved.validMemberUserIds,
+        preserveSplitType: true,
+      );
+
+      final insertPayload = Map<String, dynamic>.from(built.expenseRow);
+      if (!isUuid(expense.id)) {
+        insertPayload.remove('id');
       }
 
-      final insertPayload = <String, dynamic>{
-        if (isUuid(expense.id)) 'id': expense.id,
-        if (!is1on1) 'cohort_id': expense.cohortId,
-        if (is1on1) 'friendship_id': expense.friendshipId,
-        'title': expense.title,
-        'category': expense.category,
-        'custom_icon': expense.customIcon,
-        'total_amount': expense.totalAmount,
-        'currency': expense.currency,
-        'paid_by_user_id': paidByUserId,
-        'split_type': expense.splitType.toDbString(),
-        'receipt_url': expense.receiptUrl,
-        'notes': notesPayload,
-      };
-
-      final expRow = await supabaseService.client
-          .from('expenses')
-          .insert(insertPayload)
-          .select()
-          .single();
+      Map<String, dynamic> expRow;
+      try {
+        expRow = await supabaseService.client
+            .from('expenses')
+            .insert(insertPayload)
+            .select()
+            .single();
+      } catch (insertErr) {
+        final rawSplitType = insertPayload['split_type'] as String?;
+        if (rawSplitType == 'shares' || rawSplitType == 'adjustment') {
+          final baseNotes = insertPayload['notes'] as String?;
+          final typeTag = '[FS_SPLIT_TYPE: $rawSplitType]';
+          insertPayload['split_type'] = 'exact';
+          insertPayload['notes'] = (baseNotes == null || baseNotes.isEmpty)
+              ? typeTag
+              : '$baseNotes\n$typeTag';
+          expRow = await supabaseService.client
+              .from('expenses')
+              .insert(insertPayload)
+              .select()
+              .single();
+        } else {
+          debugPrint('[ExpenseRepository] createExpense error: $insertErr');
+          rethrow;
+        }
+      }
 
       final savedId = expRow['id'] as String;
 
-      // Insert splits
-      if (expense.splits.isNotEmpty) {
-        final splitPayloads = expense.splits
-            .where((s) => isUuid(s.userId))
-            .map((s) => {
-                  'expense_id': savedId,
-                  'user_id': s.userId,
-                  'amount': s.amount,
-                  if (s.percentage != null) 'percentage': s.percentage,
-                })
+      if (built.splitRows.isNotEmpty) {
+        final splitPayloads = built.splitRows
+            .map((s) => {...s, 'expense_id': savedId})
             .toList();
-
-        if (splitPayloads.isNotEmpty) {
-          await supabaseService.client
-              .from('expense_splits')
-              .insert(splitPayloads);
-        }
+        await supabaseService.client
+            .from('expense_splits')
+            .insert(splitPayloads);
       }
 
       final savedExpense = Expense.fromJson({
@@ -267,6 +274,34 @@ class ExpenseRepository {
     }
   }
 
+  /// Resolves the current user's ID and the set of valid group member UUIDs in [cohortId].
+  Future<({String currentUserId, Set<String> validMemberUserIds})>
+      _resolveValidMemberIds(String cohortId) async {
+    final currentProfile = await profileRepository.getCurrentProfile();
+    final currentUserId = currentProfile.id;
+    final Set<String> validMemberUserIds = {currentUserId};
+
+    try {
+      final membersData = await supabaseService.client
+          .from('group_members')
+          .select('user_id')
+          .eq('cohort_id', cohortId);
+      for (final m in (membersData as List)) {
+        final uid = (m as Map<String, dynamic>)['user_id'] as String?;
+        if (uid != null && isUuid(uid)) {
+          validMemberUserIds.add(uid);
+        }
+      }
+    } catch (_) {
+      // Fallback: group_members query couldn't be resolved, rely on verified profiles
+    }
+
+    return (
+      currentUserId: currentUserId,
+      validMemberUserIds: validMemberUserIds,
+    );
+  }
+
   /// Batch creates expenses (e.g. from CSV import) directly into Supabase and local cache
   Future<List<Expense>> batchCreateExpenses(String cohortId, List<Expense> expenses) async {
     if (expenses.isEmpty) return [];
@@ -282,24 +317,9 @@ class ExpenseRepository {
     }
 
     try {
-      final currentProfile = await profileRepository.getCurrentProfile();
-      final currentUserId = currentProfile.id;
-      final Set<String> validMemberUserIds = {currentUserId};
-
-      try {
-        final membersData = await supabaseService.client
-            .from('group_members')
-            .select('user_id')
-            .eq('cohort_id', cohortId);
-        for (final m in (membersData as List)) {
-          final uid = (m as Map<String, dynamic>)['user_id'] as String?;
-          if (uid != null && isUuid(uid)) {
-            validMemberUserIds.add(uid);
-          }
-        }
-      } catch (_) {
-        // Fallback: group_members query couldn't be resolved, rely on verified profiles
-      }
+      final resolved = await _resolveValidMemberIds(cohortId);
+      final currentUserId = resolved.currentUserId;
+      final validMemberUserIds = resolved.validMemberUserIds;
 
       final List<Map<String, dynamic>> expensePayloads = [];
       final List<Map<String, dynamic>> splitPayloads = [];
@@ -343,9 +363,179 @@ class ExpenseRepository {
     }
   }
 
-  /// Builds Supabase-safe `expenses` and `expense_splits` payloads for batch ingestion,
+  /// Updates payer and split participant assignments for modified imported expenses.
+  Future<List<Expense>> batchReassignExpenses(
+    String cohortId,
+    List<Expense> modifiedExpenses,
+  ) async {
+    if (modifiedExpenses.isEmpty) {
+      return cacheService
+          .getCachedExpenses(cohortId)
+          .where((e) => !e.isDeleted)
+          .toList();
+    }
+
+    final modifiedById = {for (final e in modifiedExpenses) e.id: e};
+    final existingExpenses = cacheService.getCachedExpenses(cohortId);
+    final updatedCache =
+        existingExpenses.map((e) => modifiedById[e.id] ?? e).toList();
+    await cacheService.saveExpenses(cohortId, updatedCache);
+
+    if (!supabaseService.isConfigured ||
+        !isUuid(cohortId) ||
+        cohortId.startsWith('local_')) {
+      return updatedCache.where((e) => !e.isDeleted).toList();
+    }
+
+    try {
+      final resolved = await _resolveValidMemberIds(cohortId);
+      final currentUserId = resolved.currentUserId;
+      final validMemberUserIds = resolved.validMemberUserIds;
+
+      final List<({String id, dynamic paidByUserId, dynamic notes})> rowUpdates =
+          [];
+      final List<String> touchedExpenseIds = [];
+      final List<Map<String, dynamic>> splitPayloads = [];
+      final nowIso = DateTime.now().toIso8601String();
+
+      for (final exp in modifiedExpenses) {
+        if (!isUuid(exp.id)) continue;
+        final built = buildBatchExpensePayload(
+          exp: exp,
+          cohortId: cohortId,
+          proxyUserId: currentUserId,
+          validMemberUserIds: validMemberUserIds,
+        );
+        touchedExpenseIds.add(exp.id);
+        rowUpdates.add((
+          id: exp.id,
+          paidByUserId: built.expenseRow['paid_by_user_id'],
+          notes: built.expenseRow['notes'],
+        ));
+        splitPayloads.addAll(built.splitRows);
+      }
+
+      // Update expenses rows in small concurrent batches
+      const updateConcurrency = 15;
+      for (int i = 0; i < rowUpdates.length; i += updateConcurrency) {
+        final end = (i + updateConcurrency) > rowUpdates.length
+            ? rowUpdates.length
+            : i + updateConcurrency;
+        final batch = rowUpdates.sublist(i, end);
+        await Future.wait(
+          batch.map(
+            (u) => supabaseService.client
+                .from('expenses')
+                .update({
+                  'paid_by_user_id': u.paidByUserId,
+                  'notes': u.notes,
+                  'updated_at': nowIso,
+                })
+                .eq('id', u.id),
+          ),
+        );
+      }
+
+      // Delete old splits for touched expenses, then insert rebuilt split rows in chunks
+      const chunkSize = 50;
+      for (int i = 0; i < touchedExpenseIds.length; i += chunkSize) {
+        final end = (i + chunkSize) > touchedExpenseIds.length
+            ? touchedExpenseIds.length
+            : i + chunkSize;
+        await supabaseService.client
+            .from('expense_splits')
+            .delete()
+            .inFilter('expense_id', touchedExpenseIds.sublist(i, end));
+      }
+
+      for (int i = 0; i < splitPayloads.length; i += chunkSize) {
+        final end = (i + chunkSize) > splitPayloads.length
+            ? splitPayloads.length
+            : i + chunkSize;
+        await supabaseService.client
+            .from('expense_splits')
+            .insert(splitPayloads.sublist(i, end));
+      }
+
+      final savedExpenses = await fetchExpensesForCohort(cohortId);
+      return savedExpenses.isNotEmpty
+          ? savedExpenses
+          : updatedCache.where((e) => !e.isDeleted).toList();
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] batchReassignExpenses error: $e\n$st');
+      rethrow;
+    }
+  }
+
+  /// Permanently removes a batch of imported expenses from local cache and Supabase.
+  Future<int> deleteImportedExpenses(
+    String cohortId,
+    List<String> expenseIds,
+  ) async {
+    if (expenseIds.isEmpty) return 0;
+
+    final idSet = expenseIds.toSet();
+    final currentExpenses = cacheService.getCachedExpenses(cohortId);
+    final remaining = currentExpenses.where((e) => !idSet.contains(e.id)).toList();
+    final removedCount = currentExpenses.length - remaining.length;
+    await cacheService.saveExpenses(cohortId, remaining);
+
+    if (!supabaseService.isConfigured ||
+        !isUuid(cohortId) ||
+        cohortId.startsWith('local_')) {
+      return removedCount;
+    }
+
+    try {
+      final uuidIds = expenseIds.where(isUuid).toList();
+      const chunkSize = 50;
+      for (int i = 0; i < uuidIds.length; i += chunkSize) {
+        final end = (i + chunkSize) > uuidIds.length ? uuidIds.length : i + chunkSize;
+        final chunk = uuidIds.sublist(i, end);
+        await supabaseService.client
+            .from('expense_splits')
+            .delete()
+            .inFilter('expense_id', chunk);
+        await supabaseService.client
+            .from('expenses')
+            .delete()
+            .inFilter('id', chunk);
+      }
+      return uuidIds.isNotEmpty ? uuidIds.length : removedCount;
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] deleteImportedExpenses error: $e\n$st');
+      rethrow;
+    }
+  }
+
+  Future<({String currentUserId, Set<String> validMemberUserIds})>
+      _resolveValidMemberIdsForExpense({
+    required Expense expense,
+    required bool is1on1,
+  }) async {
+    if (!is1on1 && expense.cohortId.isNotEmpty) {
+      final resolved = await _resolveValidMemberIds(expense.cohortId);
+      final valid = {...resolved.validMemberUserIds};
+      // Include any valid UUID participant already attached locally in case membership cache lags
+      for (final s in expense.splits) {
+        if (isUuid(s.userId)) valid.add(s.userId);
+      }
+      if (isUuid(expense.paidByUserId)) valid.add(expense.paidByUserId);
+      return (currentUserId: resolved.currentUserId, validMemberUserIds: valid);
+    }
+
+    final currentProfile = await profileRepository.getCurrentProfile();
+    final valid = <String>{currentProfile.id};
+    if (isUuid(expense.paidByUserId)) valid.add(expense.paidByUserId);
+    for (final s in expense.splits) {
+      if (isUuid(s.userId)) valid.add(s.userId);
+    }
+    return (currentUserId: currentProfile.id, validMemberUserIds: valid);
+  }
+
+  /// Builds Supabase-safe `expenses` and `expense_splits` payloads,
   /// proxying any shadow/non-UUID participants to [proxyUserId] for FK compliance while
-  /// preserving exact payer & split attribution in `notes` metadata tags.
+  /// preserving exact payer, shadow split, shares & adjustment metadata in `notes`.
   @visibleForTesting
   static ({
     Map<String, dynamic> expenseRow,
@@ -353,11 +543,17 @@ class ExpenseRepository {
   }) buildBatchExpensePayload({
     required Expense exp,
     required String cohortId,
+    String? friendshipId,
     required String proxyUserId,
     required Set<String> validMemberUserIds,
+    bool preserveSplitType = false,
   }) {
     String paidByUserId = exp.paidByUserId;
-    String? notesPayload = exp.notes;
+    String? notesPayload = CsvMemberRemapper.stripSerializedMetadataTags(exp.notes)
+        ?.replaceAll(RegExp(r'\[FS_SPLIT_META:\s*\[.*?\]\]', dotAll: true), '')
+        .replaceAll(RegExp(r'\[FS_SPLIT_TYPE:\s*[a-zA-Z_]+\]'), '')
+        .trim();
+    if (notesPayload != null && notesPayload.isEmpty) notesPayload = null;
 
     String? appendNoteTag(String? base, String tag) {
       return (base == null || base.isEmpty) ? tag : '$base\n$tag';
@@ -399,8 +595,16 @@ class ExpenseRepository {
 
     final List<Map<String, dynamic>> splitRows = [];
     final List<Map<String, dynamic>> shadowSplits = [];
+    final List<Map<String, dynamic>> splitMeta = [];
 
     for (final split in exp.splits) {
+      if (split.shares != null || split.adjustment != null) {
+        splitMeta.add({
+          'user_id': split.userId,
+          if (split.shares != null) 'shares': split.shares,
+          if (split.adjustment != null) 'adjustment': split.adjustment,
+        });
+      }
       if (isUuid(split.userId) && validMemberUserIds.contains(split.userId)) {
         splitRows.add({
           'expense_id': expId,
@@ -419,16 +623,24 @@ class ExpenseRepository {
           appendNoteTag(notesPayload, '[FS_SHADOW_SPLITS: $shadowJson]');
     }
 
+    if (splitMeta.isNotEmpty) {
+      final metaJson = jsonEncode(splitMeta);
+      notesPayload =
+          appendNoteTag(notesPayload, '[FS_SPLIT_META: $metaJson]');
+    }
+
+    final is1on1 = friendshipId != null && friendshipId.isNotEmpty;
     final expenseRow = <String, dynamic>{
       'id': expId,
-      'cohort_id': cohortId,
+      if (!is1on1 && cohortId.isNotEmpty) 'cohort_id': cohortId,
+      if (is1on1) 'friendship_id': friendshipId,
       'title': exp.title,
       'category': cleanCategory,
       'custom_icon': exp.customIcon,
       'total_amount': exp.totalAmount,
       'currency': exp.currency,
       'paid_by_user_id': paidByUserId,
-      'split_type': 'exact',
+      'split_type': preserveSplitType ? exp.splitType.toDbString() : 'exact',
       'receipt_url': exp.receiptUrl,
       'notes': notesPayload,
       'created_at': exp.createdAt.toIso8601String(),
@@ -461,33 +673,61 @@ class ExpenseRepository {
     }
 
     try {
-      String? notesPayload = expense.notes;
-      if (expense.payers.length > 1) {
-        final payersJson = jsonEncode(expense.payers.map((p) => p.toJson()).toList());
-        final tag = '[FS_PAYERS: $payersJson]';
-        notesPayload = (notesPayload == null || notesPayload.isEmpty)
-            ? tag
-            : '$notesPayload\n$tag';
-      }
+      final resolved = await _resolveValidMemberIdsForExpense(
+        expense: expense,
+        is1on1: is1on1,
+      );
+
+      final built = buildBatchExpensePayload(
+        exp: expense,
+        cohortId: is1on1 ? '' : expense.cohortId,
+        friendshipId: is1on1 ? expense.friendshipId : null,
+        proxyUserId: resolved.currentUserId,
+        validMemberUserIds: resolved.validMemberUserIds,
+        preserveSplitType: true,
+      );
 
       final updatePayload = <String, dynamic>{
-        'title': expense.title,
-        'category': expense.category,
-        'custom_icon': expense.customIcon,
-        'total_amount': expense.totalAmount,
-        'paid_by_user_id': expense.paidByUserId,
-        'split_type': expense.splitType.toDbString(),
-        'receipt_url': expense.receiptUrl,
-        'notes': notesPayload,
+        'title': built.expenseRow['title'],
+        'category': built.expenseRow['category'],
+        'custom_icon': built.expenseRow['custom_icon'],
+        'total_amount': built.expenseRow['total_amount'],
+        'paid_by_user_id': built.expenseRow['paid_by_user_id'],
+        'split_type': built.expenseRow['split_type'],
+        'receipt_url': built.expenseRow['receipt_url'],
+        'notes': built.expenseRow['notes'],
+        'created_at': built.expenseRow['created_at'],
         'updated_at': DateTime.now().toIso8601String(),
       };
 
-      final expRow = await supabaseService.client
-          .from('expenses')
-          .update(updatePayload)
-          .eq('id', expense.id)
-          .select()
-          .single();
+      Map<String, dynamic> expRow;
+      try {
+        expRow = await supabaseService.client
+            .from('expenses')
+            .update(updatePayload)
+            .eq('id', expense.id)
+            .select()
+            .single();
+      } catch (updateErr) {
+        final rawSplitType = updatePayload['split_type'] as String?;
+        if (rawSplitType == 'shares' || rawSplitType == 'adjustment') {
+          final baseNotes = updatePayload['notes'] as String?;
+          final typeTag = '[FS_SPLIT_TYPE: $rawSplitType]';
+          updatePayload['split_type'] = 'exact';
+          updatePayload['notes'] = (baseNotes == null || baseNotes.isEmpty)
+              ? typeTag
+              : '$baseNotes\n$typeTag';
+          expRow = await supabaseService.client
+              .from('expenses')
+              .update(updatePayload)
+              .eq('id', expense.id)
+              .select()
+              .single();
+        } else {
+          debugPrint('[ExpenseRepository] updateExpense error: $updateErr');
+          rethrow;
+        }
+      }
 
       // Refresh splits: delete and re-insert
       await supabaseService.client
@@ -495,22 +735,10 @@ class ExpenseRepository {
           .delete()
           .eq('expense_id', expense.id);
 
-      if (expense.splits.isNotEmpty) {
-        final splitPayloads = expense.splits
-            .where((s) => isUuid(s.userId))
-            .map((s) => {
-                  'expense_id': expense.id,
-                  'user_id': s.userId,
-                  'amount': s.amount,
-                  if (s.percentage != null) 'percentage': s.percentage,
-                })
-            .toList();
-
-        if (splitPayloads.isNotEmpty) {
-          await supabaseService.client
-              .from('expense_splits')
-              .insert(splitPayloads);
-        }
+      if (built.splitRows.isNotEmpty) {
+        await supabaseService.client
+            .from('expense_splits')
+            .insert(built.splitRows);
       }
 
       final saved = Expense.fromJson({
@@ -518,8 +746,18 @@ class ExpenseRepository {
         'splits': expense.splits.map((s) => s.toJson()).toList(),
         'payers': expense.payers.map((p) => p.toJson()).toList(),
       });
+
+      final syncedList =
+          updatedList.map((e) => e.id == saved.id ? saved : e).toList();
+      if (is1on1) {
+        await cacheService.saveFriendExpenses(destId, syncedList);
+      } else {
+        await cacheService.saveExpenses(destId, syncedList);
+      }
+
       return saved;
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] updateExpense catch: $e\n$st');
       return expense;
     }
   }

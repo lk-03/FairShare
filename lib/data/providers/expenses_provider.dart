@@ -5,6 +5,7 @@ import '../../core/models/comment.dart';
 import '../../core/models/direct_debt.dart';
 import '../../core/models/expense.dart';
 import '../../core/models/expense_shortcut.dart';
+import '../../core/utils/csv_member_remapper.dart';
 import '../repositories/expense_repository.dart';
 import 'auth_provider.dart';
 import 'groups_provider.dart';
@@ -84,6 +85,36 @@ class GroupExpensesNotifier
     await repo.purgeExpensePermanently(expenseId, _cohortId);
     final current = state.value ?? [];
     state = AsyncValue.data(current.where((e) => e.id != expenseId).toList());
+  }
+
+  Future<int> reassignImportedMembers({
+    required Map<String, String> reassignmentMap,
+    Map<String, String> displayNameByUserId = const {},
+  }) async {
+    final current = state.value ?? [];
+    final modified = CsvMemberRemapper.applyRemapping(
+      expenses: current,
+      reassignmentMap: reassignmentMap,
+      displayNameByUserId: displayNameByUserId,
+    );
+    if (modified.isEmpty) return 0;
+
+    final repo = ref.read(expenseRepositoryProvider);
+    final updatedAll = await repo.batchReassignExpenses(_cohortId, modified);
+    state = AsyncValue.data(updatedAll.where((e) => !e.isDeleted).toList());
+    return modified.length;
+  }
+
+  Future<int> deleteImportedExpenses(List<String> expenseIds) async {
+    if (expenseIds.isEmpty) return 0;
+    final repo = ref.read(expenseRepositoryProvider);
+    final count = await repo.deleteImportedExpenses(_cohortId, expenseIds);
+    final idSet = expenseIds.toSet();
+    final current = state.value ?? [];
+    state = AsyncValue.data(
+      current.where((e) => !idSet.contains(e.id)).toList(),
+    );
+    return count;
   }
 }
 

@@ -193,6 +193,42 @@ class Expense {
       }
     }
 
+    // Decode [FS_SPLIT_META: [...]] to restore shares/adjustment metadata on DB splits
+    if (cleanNotes != null && cleanNotes.contains('[FS_SPLIT_META:')) {
+      final regExp = RegExp(r'\[FS_SPLIT_META:\s*(\[.*?\])\]', dotAll: true);
+      final match = regExp.firstMatch(cleanNotes);
+      if (match != null) {
+        final metaStr = match.group(1);
+        if (metaStr != null) {
+          try {
+            final decoded = jsonDecode(metaStr);
+            if (decoded is List) {
+              final metaByUser = <String, Map<String, dynamic>>{};
+              for (final item in decoded.whereType<Map<String, dynamic>>()) {
+                final uid = item['user_id'] as String? ?? item['userId'] as String?;
+                if (uid != null && uid.isNotEmpty) {
+                  metaByUser[uid] = item;
+                }
+              }
+              if (metaByUser.isNotEmpty) {
+                parsedSplits = parsedSplits.map((s) {
+                  final meta = metaByUser[s.userId];
+                  if (meta == null) return s;
+                  return s.copyWith(
+                    shares: s.shares ?? (meta['shares'] as num?)?.toDouble(),
+                    adjustment:
+                        s.adjustment ?? (meta['adjustment'] as num?)?.toDouble(),
+                  );
+                }).toList();
+              }
+            }
+          } catch (_) {}
+        }
+        cleanNotes = cleanNotes.replaceAll(regExp, '').trim();
+        if (cleanNotes.isEmpty) cleanNotes = null;
+      }
+    }
+
     final totalAmt = (json['total_amount'] as num?)?.toDouble() ??
         (json['totalAmount'] as num?)?.toDouble() ??
         0.0;
@@ -210,6 +246,21 @@ class Expense {
       parsedPayers = [ExpensePayer(userId: primaryPayerId, amount: totalAmt)];
     }
 
+    SplitType? overrideSplitType;
+    // Decode [FS_SPLIT_TYPE: ...] fallback if DB check constraint constrained split_type
+    if (cleanNotes != null && cleanNotes.contains('[FS_SPLIT_TYPE:')) {
+      final regExp = RegExp(r'\[FS_SPLIT_TYPE:\s*([a-zA-Z_]+)\]');
+      final match = regExp.firstMatch(cleanNotes);
+      if (match != null) {
+        final rawType = match.group(1)?.trim();
+        if (rawType != null && rawType.isNotEmpty) {
+          overrideSplitType = SplitType.fromString(rawType);
+        }
+        cleanNotes = cleanNotes.replaceAll(regExp, '').trim();
+        if (cleanNotes.isEmpty) cleanNotes = null;
+      }
+    }
+
     return Expense(
       id: json['id'] as String,
       cohortId: json['cohort_id'] as String? ?? json['cohortId'] as String? ?? '',
@@ -221,9 +272,10 @@ class Expense {
       currency: json['currency'] as String? ?? 'INR',
       paidByUserId: primaryPayerId,
       payers: parsedPayers,
-      splitType: SplitType.fromString(
-        json['split_type'] as String? ?? json['splitType'] as String?,
-      ),
+      splitType: overrideSplitType ??
+          SplitType.fromString(
+            json['split_type'] as String? ?? json['splitType'] as String?,
+          ),
       splits: parsedSplits,
       receiptUrl: json['receipt_url'] as String? ?? json['receiptUrl'] as String?,
       notes: cleanNotes,
@@ -281,6 +333,7 @@ class Expense {
     List<ExpenseSplit>? splits,
     String? receiptUrl,
     String? notes,
+    bool clearNotes = false,
     bool? isDeleted,
     DateTime? deletedAt,
     bool clearDeletedAt = false,
@@ -302,7 +355,7 @@ class Expense {
       splitType: splitType ?? this.splitType,
       splits: splits ?? this.splits,
       receiptUrl: receiptUrl ?? this.receiptUrl,
-      notes: notes ?? this.notes,
+      notes: clearNotes ? null : (notes ?? this.notes),
       isDeleted: isDeleted ?? this.isDeleted,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       createdAt: createdAt ?? this.createdAt,

@@ -144,4 +144,37 @@ void main() {
     expect(payerAlice.amount, 350.0);
     expect(payerBob.amount, 250.0);
   });
+
+  testWidgets('PayerSelectionSheet meets accessibility guidelines', (tester) async {
+    final handle = tester.ensureSemantics();
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(brightness: Brightness.light),
+        home: Scaffold(
+          body: PayerSelectionSheet(
+            members: [member1, member2],
+            totalAmount: 500.0,
+            initialPaidByUserId: 'usr_1',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    try {
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(textContrastGuideline));
+    } finally {
+      handle.dispose();
+    }
+  });
 }

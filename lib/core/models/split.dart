@@ -100,8 +100,10 @@ class ExpenseSplit {
           runtimeType == other.runtimeType &&
           userId == other.userId &&
           amount == other.amount &&
+          percentage == other.percentage &&
+          shares == other.shares &&
           adjustment == other.adjustment;
 
   @override
-  int get hashCode => Object.hash(userId, amount, adjustment);
+  int get hashCode => Object.hash(userId, amount, percentage, shares, adjustment);
 }

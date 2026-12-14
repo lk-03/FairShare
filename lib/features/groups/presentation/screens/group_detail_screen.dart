@@ -268,19 +268,14 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
                       onRefresh: _refresh,
                       color: colors.cyan,
                       backgroundColor: colors.surface,
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 960),
-                          child: SingleChildScrollView(
-                            physics: const AlwaysScrollableScrollPhysics(),
-                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                NeedsListView(cohortId: widget.groupId),
-                                const SizedBox(height: 40),
-                              ],
-                            ),
+                      child: SingleChildScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 960),
+                            child: NeedsListView(cohortId: widget.groupId),
                           ),
                         ),
                       ),
@@ -553,35 +548,6 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
               ),
             ),
             const SizedBox(width: 8),
-          ],
-          IconButton(
-            onPressed: () => SettlementShareSheet.show(
-              context,
-              group: group,
-              expenses: expenses,
-              members: members,
-              debts: debts,
-              memberBalances: memberBalances,
-            ),
-            icon: Icon(Icons.share_rounded, color: colors.cyan),
-            tooltip: 'Share Settlement Invoice',
-          ),
-          IconButton(
-            onPressed: () => AddFriendsToGroupSheet.show(context, group: group),
-            icon: Icon(Icons.person_add_alt_1_rounded, color: colors.cyan),
-            tooltip: 'Add Friends',
-          ),
-          if (!group.isOffline) ...[
-            IconButton(
-              onPressed: () => _handleShowQR(group),
-              icon: Icon(Icons.qr_code_rounded, color: colors.cyan),
-              tooltip: 'Invite QR Code',
-            ),
-            IconButton(
-              onPressed: () => context.push('/groups/${group.id}/settings'),
-              icon: Icon(Icons.settings_outlined, color: colors.textSecondary),
-              tooltip: 'Group Settings',
-            ),
           ],
           PopupMenuButton<String>(
             icon: Icon(Icons.more_vert_rounded, color: colors.textSecondary),

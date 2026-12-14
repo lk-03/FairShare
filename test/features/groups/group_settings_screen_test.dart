@@ -437,4 +437,52 @@ void main() {
 
     expect(find.textContaining('restored to group ledger'), findsOneWidget);
   });
+
+  testWidgets('GroupSettingsScreen shows Modify Imported Members when CSV expenses exist',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+    final importedCsvExpense = Expense(
+      id: 'exp_csv_1',
+      cohortId: 'cohort_test_1',
+      title: 'Splitwise Groceries',
+      category: 'groceries',
+      totalAmount: 200.0,
+      paidByUserId: 'shadow_Suren',
+      paidByName: 'Suren',
+      splitType: SplitType.exact,
+      splits: const [
+        ExpenseSplit(userId: 'user_1', amount: 100.0),
+        ExpenseSplit(userId: 'shadow_Suren', amount: 100.0),
+      ],
+      createdAt: DateTime(2026, 1, 2),
+      updatedAt: DateTime(2026, 1, 2),
+      notes: 'Imported from Splitwise (Groceries)',
+    );
+    await cacheService.saveExpenses('cohort_test_1', [importedCsvExpense]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1')
+              .overrideWith(() => _MockExpenses('cohort_test_1', [importedCsvExpense])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: const GroupSettingsScreen(groupId: 'cohort_test_1'),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(find.text('Modify Imported Members (1 txns)'), findsOneWidget);
+  });
 }

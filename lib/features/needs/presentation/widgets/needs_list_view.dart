@@ -199,20 +199,20 @@ class _NeedsListViewState extends ConsumerState<NeedsListView> {
         const SizedBox(height: 14),
 
         // Filter Pills
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
             _buildFilterChip(
               label: 'All (${validItems.length})',
               id: 'all',
               colors: colors,
             ),
-            const SizedBox(width: 8),
             _buildFilterChip(
               label: 'Pending ($pendingCount)',
               id: 'pending',
               colors: colors,
             ),
-            const SizedBox(width: 8),
             _buildFilterChip(
               label: 'Bought ($boughtCount)',
               id: 'bought',
@@ -452,7 +452,8 @@ class _NeedsListViewState extends ConsumerState<NeedsListView> {
       onTap: () => setState(() => _filter = id),
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        constraints: const BoxConstraints(minHeight: 36),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
           color: isSelected ? colors.cyan.withValues(alpha: 0.18) : colors.surface,
           borderRadius: BorderRadius.circular(10),
@@ -463,7 +464,7 @@ class _NeedsListViewState extends ConsumerState<NeedsListView> {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
             color: isSelected ? colors.cyan : colors.textSecondary,
           ),

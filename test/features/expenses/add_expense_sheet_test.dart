@@ -366,6 +366,177 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('123.45'), findsOneWidget);
   });
+
+  testWidgets('Equal split exclusions survive amount changes, reopening AdjustSplitSheet, and saving',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+    final mockExpenses = _MockExpenses('cohort_test_1', []);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1').overrideWith(() => mockExpenses),
+          groupNeedsProvider('cohort_test_1')
+              .overrideWith(() => _MockNeeds('cohort_test_1', [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: const Scaffold(
+            body: AddExpenseSheet(cohortId: 'cohort_test_1'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    final textFields = find.byType(TextField);
+    await tester.enterText(textFields.at(0), 'Solo Lunch');
+    await tester.enterText(textFields.at(1), '1000');
+    await tester.pumpAndSettle();
+
+    // Open AdjustSplitSheet and uncheck Sam Altman
+    await tester.tap(find.text('equally'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Sam Altman'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 person (₹1,000.00 / person)'), findsOneWidget);
+
+    // Change amount -> excluded member must stay excluded!
+    await tester.enterText(find.byType(TextField).at(1), '1500');
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 person (₹1,500.00 / person)'), findsOneWidget);
+
+    // Save -> persisted splits must only charge Alex Vance (user_1)
+    await tester.tap(find.text('Save Expense'));
+    await tester.pumpAndSettle();
+
+    expect(mockExpenses.addedExpenses.length, 1);
+    final saved = mockExpenses.addedExpenses.single;
+    expect(saved.splits.length, 1);
+    expect(saved.splits.single.userId, 'user_1');
+    expect(saved.splits.single.amount, 1500.0);
+  });
+
+  testWidgets('Changing amount after Unequally split shows inline mismatch error and blocks save',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+    final mockExpenses = _MockExpenses('cohort_test_1', []);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1').overrideWith(() => mockExpenses),
+          groupNeedsProvider('cohort_test_1')
+              .overrideWith(() => _MockNeeds('cohort_test_1', [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: const Scaffold(
+            body: AddExpenseSheet(cohortId: 'cohort_test_1'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    final textFields = find.byType(TextField);
+    await tester.enterText(textFields.at(0), 'Dinner');
+    await tester.enterText(textFields.at(1), '1000');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('equally'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unequally'));
+    await tester.pumpAndSettle();
+
+    final splitFields = find.byType(TextField);
+    await tester.enterText(splitFields.at(2), '700');
+    await tester.enterText(splitFields.at(3), '300');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    await tester.pumpAndSettle();
+
+    // Update total amount to 1500 -> stale 1000 splits flagged visibly inside sheet
+    await tester.enterText(find.byType(TextField).at(1), '1500');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Split mismatch'), findsOneWidget);
+
+    await tester.tap(find.text('Save Expense'));
+    await tester.pumpAndSettle();
+    expect(mockExpenses.addedExpenses, isEmpty);
+    expect(find.textContaining('do not match the total'), findsOneWidget);
+  });
+
+  testWidgets('AddExpenseSheet meets accessibility tap target, labeling, and contrast guidelines',
+      (tester) async {
+    final handle = tester.ensureSemantics();
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1')
+              .overrideWith(() => _MockExpenses('cohort_test_1', [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.light),
+          home: const Scaffold(
+            body: AddExpenseSheet(cohortId: 'cohort_test_1'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    try {
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(textContrastGuideline));
+    } finally {
+      handle.dispose();
+    }
+  });
 }
 
 class _MockCurrentUser extends CurrentUserNotifier {
