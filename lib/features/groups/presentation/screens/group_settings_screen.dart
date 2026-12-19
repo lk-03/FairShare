@@ -438,17 +438,28 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
   }
 
   Future<void> _handleRestoreExpense(Expense expense) async {
-    await ref
-        .read(groupExpensesProvider(widget.groupId).notifier)
-        .restoreExpense(expense.id);
+    try {
+      await ref
+          .read(groupExpensesProvider(widget.groupId).notifier)
+          .restoreExpense(expense.id);
 
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('"${expense.title}" restored to group ledger'),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('"${expense.title}" restored to group ledger'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to restore expense: $e'),
+          backgroundColor: context.colors.crimson,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _handlePurgeExpensePermanently(Expense expense) async {
@@ -499,17 +510,28 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
     );
 
     if (confirmed == true && mounted) {
-      await ref
-          .read(groupExpensesProvider(widget.groupId).notifier)
-          .purgeExpensePermanently(expense.id);
+      try {
+        await ref
+            .read(groupExpensesProvider(widget.groupId).notifier)
+            .purgeExpensePermanently(expense.id);
 
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('"${expense.title}" permanently erased'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('"${expense.title}" permanently erased'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to delete expense: $e'),
+            backgroundColor: context.colors.crimson,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     }
   }
 

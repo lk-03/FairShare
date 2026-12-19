@@ -35,24 +35,59 @@ typedef MemberIdResolver =
   bool is1on1,
 );
 
+typedef SyncStatusCallback = void Function({
+  required bool isOffline,
+  String? message,
+});
+
+typedef ExpensePageFetcher = Future<List<Map<String, dynamic>>> Function(
+  String filterColumn,
+  String filterValue,
+  int start,
+  int end,
+);
+
+typedef SplitPageFetcher = Future<List<Map<String, dynamic>>> Function(
+  List<String> expenseIds,
+  int start,
+  int end,
+);
+
 class ExpenseRepository {
   final SupabaseService supabaseService;
   final ProfileRepository profileRepository;
   final LocalCacheService cacheService;
+  final SyncStatusCallback? onSyncStatus;
   @visibleForTesting
   final AtomicExpenseRpcExecutor? rpcExecutorOverride;
   @visibleForTesting
   final MemberIdResolver? memberResolverOverride;
   @visibleForTesting
+  final ExpensePageFetcher? expensePageFetcherOverride;
+  @visibleForTesting
+  final SplitPageFetcher? splitPageFetcherOverride;
+  @visibleForTesting
   final bool? isConfiguredOverride;
+  @visibleForTesting
+  final int expensePageSize;
+  @visibleForTesting
+  final int splitExpenseIdChunkSize;
+  @visibleForTesting
+  final int splitPageSize;
 
   ExpenseRepository({
     required this.supabaseService,
     required this.profileRepository,
     required this.cacheService,
+    this.onSyncStatus,
     this.rpcExecutorOverride,
     this.memberResolverOverride,
+    this.expensePageFetcherOverride,
+    this.splitPageFetcherOverride,
     this.isConfiguredOverride,
+    this.expensePageSize = 500,
+    this.splitExpenseIdChunkSize = 100,
+    this.splitPageSize = 1000,
   });
 
   bool get _isCloudConfigured =>
@@ -157,11 +192,127 @@ class ExpenseRepository {
     return ExpenseSyncException('Failed to $action expense: $error');
   }
 
+  Future<List<Map<String, dynamic>>> _fetchExpensePage(
+    String filterColumn,
+    String filterValue,
+    int start,
+    int end,
+  ) async {
+    if (expensePageFetcherOverride != null) {
+      return expensePageFetcherOverride!(filterColumn, filterValue, start, end);
+    }
+    final res = await supabaseService.client
+        .from('expenses')
+        .select('*')
+        .eq(filterColumn, filterValue)
+        .order('created_at', ascending: false)
+        .order('id', ascending: true)
+        .range(start, end);
+    return (res as List)
+        .map((r) => Map<String, dynamic>.from(r as Map))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchSplitPage(
+    List<String> expenseIds,
+    int start,
+    int end,
+  ) async {
+    if (splitPageFetcherOverride != null) {
+      return splitPageFetcherOverride!(expenseIds, start, end);
+    }
+    final res = await supabaseService.client
+        .from('expense_splits')
+        .select('*')
+        .inFilter('expense_id', expenseIds)
+        .order('id', ascending: true)
+        .range(start, end);
+    return (res as List)
+        .map((r) => Map<String, dynamic>.from(r as Map))
+        .toList();
+  }
+
+  Future<List<Expense>> _fetchExpensesWithSplits({
+    required String filterColumn,
+    required String filterValue,
+  }) async {
+    final List<Map<String, dynamic>> rows = [];
+    final Set<String> seenExpenseIds = {};
+    int offset = 0;
+
+    while (true) {
+      final end = offset + expensePageSize - 1;
+      final page = await _fetchExpensePage(
+        filterColumn,
+        filterValue,
+        offset,
+        end,
+      );
+      for (final raw in page) {
+        final id = raw['id'] as String?;
+        if (id != null && seenExpenseIds.add(id)) {
+          rows.add(raw);
+        }
+      }
+      if (page.length < expensePageSize) break;
+      offset += expensePageSize;
+    }
+
+    if (rows.isEmpty) {
+      return [];
+    }
+
+    final expenseIds = rows
+        .map((r) => r['id'] as String?)
+        .whereType<String>()
+        .toList();
+
+    final Map<String, List<ExpenseSplit>> splitsByExpense = {};
+    final Set<String> seenSplitKeys = {};
+
+    for (int i = 0; i < expenseIds.length; i += splitExpenseIdChunkSize) {
+      final endIdx = (i + splitExpenseIdChunkSize) > expenseIds.length
+          ? expenseIds.length
+          : i + splitExpenseIdChunkSize;
+      final idChunk = expenseIds.sublist(i, endIdx);
+
+      int splitOffset = 0;
+      while (true) {
+        final splitEnd = splitOffset + splitPageSize - 1;
+        final splitPage = await _fetchSplitPage(idChunk, splitOffset, splitEnd);
+
+        for (final raw in splitPage) {
+          final expId = raw['expense_id'] as String? ?? '';
+          final userId = raw['user_id'] as String? ?? '';
+          final dedupeKey = (raw['id'] as String?) ?? '$expId:$userId';
+          if (!seenSplitKeys.add(dedupeKey)) continue;
+
+          final split = ExpenseSplit(
+            userId: userId,
+            amount: (raw['amount'] as num?)?.toDouble() ?? 0.0,
+            percentage: (raw['percentage'] as num?)?.toDouble(),
+          );
+          splitsByExpense.putIfAbsent(expId, () => []).add(split);
+        }
+
+        if (splitPage.length < splitPageSize) break;
+        splitOffset += splitPageSize;
+      }
+    }
+
+    return rows.map((raw) {
+      final id = raw['id'] as String;
+      final splits = splitsByExpense[id] ?? [];
+      return Expense.fromJson({
+        ...raw,
+        'splits': splits.map((s) => s.toJson()).toList(),
+      });
+    }).toList();
+  }
+
   /// Fetches all expenses and their associated splits for a specific cohort
   Future<List<Expense>> fetchExpensesForCohort(String cohortId) async {
-    if (!supabaseService.isConfigured ||
-        !isUuid(cohortId) ||
-        cohortId.startsWith('local_')) {
+    if (!_isCloudTarget(cohortId)) {
       return cacheService
           .getCachedExpenses(cohortId)
           .where((e) => !e.isDeleted)
@@ -169,63 +320,32 @@ class ExpenseRepository {
     }
 
     try {
-      final expenseRows = await supabaseService.client
-          .from('expenses')
-          .select('*')
-          .eq('cohort_id', cohortId)
-          .order('created_at', ascending: false);
-
-      final rows = (expenseRows as List);
-      if (rows.isEmpty) {
-        await cacheService.saveExpenses(cohortId, []);
-        return [];
-      }
-
-      final expenseIds = rows
-          .map((r) => r['id'] as String?)
-          .whereType<String>()
-          .toList();
-
-      // Fetch splits for these expenses
-      final splitRows = await supabaseService.client
-          .from('expense_splits')
-          .select('*')
-          .inFilter('expense_id', expenseIds);
-
-      final Map<String, List<ExpenseSplit>> splitsByExpense = {};
-      for (final s in (splitRows as List)) {
-        final raw = s as Map<String, dynamic>;
-        final expId = raw['expense_id'] as String? ?? '';
-        final split = ExpenseSplit(
-          userId: raw['user_id'] as String? ?? '',
-          amount: (raw['amount'] as num?)?.toDouble() ?? 0.0,
-          percentage: (raw['percentage'] as num?)?.toDouble(),
-        );
-        splitsByExpense.putIfAbsent(expId, () => []).add(split);
-      }
-
-      final List<Expense> expenses = rows.map((e) {
-        final raw = e as Map<String, dynamic>;
-        final id = raw['id'] as String;
-        final splits = splitsByExpense[id] ?? [];
-        return Expense.fromJson({
-          ...raw,
-          'splits': splits.map((s) => s.toJson()).toList(),
-        });
-      }).toList();
+      final expenses = await _fetchExpensesWithSplits(
+        filterColumn: 'cohort_id',
+        filterValue: cohortId,
+      );
 
       await cacheService.saveExpenses(cohortId, expenses);
+      onSyncStatus?.call(isOffline: false);
       return expenses.where((e) => !e.isDeleted).toList();
-    } catch (_) {
-      return cacheService.getCachedExpenses(cohortId).where((e) => !e.isDeleted).toList();
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] fetchExpensesForCohort error: $e\n$st');
+      onSyncStatus?.call(
+        isOffline: true,
+        message: _isNetworkFailure(e)
+            ? 'No internet connection — showing cached expenses.'
+            : 'Unable to reach server — showing cached expenses.',
+      );
+      return cacheService
+          .getCachedExpenses(cohortId)
+          .where((e) => !e.isDeleted)
+          .toList();
     }
   }
 
   /// Fetches all expenses and their associated splits for a specific friendship (1-on-1)
   Future<List<Expense>> fetchExpensesForFriend(String friendshipId) async {
-    if (!supabaseService.isConfigured ||
-        !isUuid(friendshipId) ||
-        friendshipId.startsWith('local_')) {
+    if (!_isCloudTarget(friendshipId)) {
       return cacheService
           .getCachedFriendExpenses(friendshipId)
           .where((e) => !e.isDeleted)
@@ -233,53 +353,22 @@ class ExpenseRepository {
     }
 
     try {
-      final expenseRows = await supabaseService.client
-          .from('expenses')
-          .select('*')
-          .eq('friendship_id', friendshipId)
-          .order('created_at', ascending: false);
-
-      final rows = (expenseRows as List);
-      if (rows.isEmpty) {
-        await cacheService.saveFriendExpenses(friendshipId, []);
-        return [];
-      }
-
-      final expenseIds = rows
-          .map((r) => r['id'] as String?)
-          .whereType<String>()
-          .toList();
-
-      final splitRows = await supabaseService.client
-          .from('expense_splits')
-          .select('*')
-          .inFilter('expense_id', expenseIds);
-
-      final Map<String, List<ExpenseSplit>> splitsByExpense = {};
-      for (final s in (splitRows as List)) {
-        final raw = s as Map<String, dynamic>;
-        final expId = raw['expense_id'] as String? ?? '';
-        final split = ExpenseSplit(
-          userId: raw['user_id'] as String? ?? '',
-          amount: (raw['amount'] as num?)?.toDouble() ?? 0.0,
-          percentage: (raw['percentage'] as num?)?.toDouble(),
-        );
-        splitsByExpense.putIfAbsent(expId, () => []).add(split);
-      }
-
-      final List<Expense> expenses = rows.map((e) {
-        final raw = e as Map<String, dynamic>;
-        final id = raw['id'] as String;
-        final splits = splitsByExpense[id] ?? [];
-        return Expense.fromJson({
-          ...raw,
-          'splits': splits.map((s) => s.toJson()).toList(),
-        });
-      }).toList();
+      final expenses = await _fetchExpensesWithSplits(
+        filterColumn: 'friendship_id',
+        filterValue: friendshipId,
+      );
 
       await cacheService.saveFriendExpenses(friendshipId, expenses);
+      onSyncStatus?.call(isOffline: false);
       return expenses.where((e) => !e.isDeleted).toList();
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] fetchExpensesForFriend error: $e\n$st');
+      onSyncStatus?.call(
+        isOffline: true,
+        message: _isNetworkFailure(e)
+            ? 'No internet connection — showing cached expenses.'
+            : 'Unable to reach server — showing cached expenses.',
+      );
       return cacheService
           .getCachedFriendExpenses(friendshipId)
           .where((e) => !e.isDeleted)
@@ -383,10 +472,15 @@ class ExpenseRepository {
         );
       }
 
+      onSyncStatus?.call(isOffline: false);
       return savedExpense;
     } catch (e, st) {
       debugPrint('[ExpenseRepository] createExpense error: $e\n$st');
-      throw _mapWriteException(e, action: 'save');
+      final mapped = _mapWriteException(e, action: 'save');
+      if (mapped.isOffline) {
+        onSyncStatus?.call(isOffline: true, message: mapped.message);
+      }
+      throw mapped;
     }
   }
 
@@ -906,10 +1000,15 @@ class ExpenseRepository {
         await cacheService.saveExpenses(destId, syncedList);
       }
 
+      onSyncStatus?.call(isOffline: false);
       return saved;
     } catch (e, st) {
       debugPrint('[ExpenseRepository] updateExpense error: $e\n$st');
-      throw _mapWriteException(e, action: 'update');
+      final mapped = _mapWriteException(e, action: 'update');
+      if (mapped.isOffline) {
+        onSyncStatus?.call(isOffline: true, message: mapped.message);
+      }
+      throw mapped;
     }
   }
 
@@ -968,9 +1067,11 @@ class ExpenseRepository {
       }
       return e;
     }).toList();
-    await cacheService.saveExpenses(cohortId, updated);
 
-    if (!supabaseService.isConfigured || !isUuid(expenseId)) return;
+    if (!_isCloudTarget(cohortId, expenseId: expenseId, requireExpenseUuid: true)) {
+      await cacheService.saveExpenses(cohortId, updated);
+      return;
+    }
 
     try {
       String? updatedNotes = targetExpense?.notes;
@@ -986,7 +1087,17 @@ class ExpenseRepository {
             'updated_at': now.toIso8601String(),
           })
           .eq('id', expenseId);
-    } catch (_) {}
+
+      await cacheService.saveExpenses(cohortId, updated);
+      onSyncStatus?.call(isOffline: false);
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] deleteExpense error: $e\n$st');
+      final mapped = _mapWriteException(e, action: 'delete');
+      if (mapped.isOffline) {
+        onSyncStatus?.call(isOffline: true, message: mapped.message);
+      }
+      throw mapped;
+    }
   }
 
   /// Soft deletes a 1-on-1 friend expense
@@ -1001,9 +1112,11 @@ class ExpenseRepository {
       }
       return e;
     }).toList();
-    await cacheService.saveFriendExpenses(friendshipId, updated);
 
-    if (!supabaseService.isConfigured || !isUuid(expenseId)) return;
+    if (!_isCloudTarget(friendshipId, expenseId: expenseId, requireExpenseUuid: true)) {
+      await cacheService.saveFriendExpenses(friendshipId, updated);
+      return;
+    }
 
     try {
       String? updatedNotes = targetExpense?.notes;
@@ -1019,7 +1132,17 @@ class ExpenseRepository {
             'updated_at': now.toIso8601String(),
           })
           .eq('id', expenseId);
-    } catch (_) {}
+
+      await cacheService.saveFriendExpenses(friendshipId, updated);
+      onSyncStatus?.call(isOffline: false);
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] deleteFriendExpense error: $e\n$st');
+      final mapped = _mapWriteException(e, action: 'delete');
+      if (mapped.isOffline) {
+        onSyncStatus?.call(isOffline: true, message: mapped.message);
+      }
+      throw mapped;
+    }
   }
 
   /// Restores a soft-deleted expense back to the active ledger
@@ -1033,11 +1156,13 @@ class ExpenseRepository {
       }
       return e;
     }).toList();
-    await cacheService.saveExpenses(cohortId, updated);
 
     if (restored == null) return null;
 
-    if (!supabaseService.isConfigured || !isUuid(expenseId)) return restored;
+    if (!_isCloudTarget(cohortId, expenseId: expenseId, requireExpenseUuid: true)) {
+      await cacheService.saveExpenses(cohortId, updated);
+      return restored;
+    }
 
     try {
       String? cleanNotes = restored?.notes;
@@ -1053,18 +1178,29 @@ class ExpenseRepository {
             'updated_at': DateTime.now().toIso8601String(),
           })
           .eq('id', expenseId);
-    } catch (_) {}
 
-    return restored;
+      await cacheService.saveExpenses(cohortId, updated);
+      onSyncStatus?.call(isOffline: false);
+      return restored;
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] restoreExpense error: $e\n$st');
+      final mapped = _mapWriteException(e, action: 'restore');
+      if (mapped.isOffline) {
+        onSyncStatus?.call(isOffline: true, message: mapped.message);
+      }
+      throw mapped;
+    }
   }
 
   /// Permanently purges an expense from Supabase and local cache
   Future<void> purgeExpensePermanently(String expenseId, String cohortId) async {
     final currentExpenses = cacheService.getCachedExpenses(cohortId);
     final updated = currentExpenses.where((e) => e.id != expenseId).toList();
-    await cacheService.saveExpenses(cohortId, updated);
 
-    if (!supabaseService.isConfigured || !isUuid(expenseId)) return;
+    if (!_isCloudTarget(cohortId, expenseId: expenseId, requireExpenseUuid: true)) {
+      await cacheService.saveExpenses(cohortId, updated);
+      return;
+    }
 
     try {
       await supabaseService.client
@@ -1075,7 +1211,17 @@ class ExpenseRepository {
           .from('expenses')
           .delete()
           .eq('id', expenseId);
-    } catch (_) {}
+
+      await cacheService.saveExpenses(cohortId, updated);
+      onSyncStatus?.call(isOffline: false);
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] purgeExpensePermanently error: $e\n$st');
+      final mapped = _mapWriteException(e, action: 'delete');
+      if (mapped.isOffline) {
+        onSyncStatus?.call(isOffline: true, message: mapped.message);
+      }
+      throw mapped;
+    }
   }
 
   /// Automatically purges expenses that have been in trash for > 24 hours
@@ -1088,8 +1234,10 @@ class ExpenseRepository {
     for (final e in currentExpenses) {
       if (e.isDeleted && e.deletedAt != null) {
         if (now.difference(e.deletedAt!) >= twentyFourHours) {
-          expiredIds.add(e.id);
-          await purgeExpensePermanently(e.id, cohortId);
+          try {
+            await purgeExpensePermanently(e.id, cohortId);
+            expiredIds.add(e.id);
+          } catch (_) {}
         }
       }
     }

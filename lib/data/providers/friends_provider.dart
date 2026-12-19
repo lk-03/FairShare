@@ -5,12 +5,21 @@ import '../../core/models/friend_balance.dart';
 import '../repositories/friend_repository.dart';
 import 'auth_provider.dart';
 import 'expenses_provider.dart';
+import 'sync_status_provider.dart';
 
 final friendRepositoryProvider = Provider<FriendRepository>((ref) {
   return FriendRepository(
     supabaseService: ref.watch(supabaseServiceProvider),
     profileRepository: ref.watch(profileRepositoryProvider),
     cacheService: ref.watch(localCacheServiceProvider),
+    onSyncStatus: ({required bool isOffline, String? message}) {
+      final notifier = ref.read(syncStatusProvider.notifier);
+      if (isOffline) {
+        notifier.markOffline(message);
+      } else {
+        notifier.markOnline();
+      }
+    },
   );
 });
 
@@ -24,12 +33,19 @@ class FriendsNotifier extends AsyncNotifier<List<Friend>> {
   }
 
   Future<void> refresh() async {
-    state = const AsyncValue.loading();
-    state = await AsyncValue.guard(() async {
+    if (!state.hasValue) {
+      state = const AsyncValue.loading();
+    }
+    try {
       final user = ref.read(currentUserProvider);
       final repo = ref.read(friendRepositoryProvider);
-      return repo.fetchFriends(user?.id ?? '');
-    });
+      final friends = await repo.fetchFriends(user?.id ?? '');
+      state = AsyncValue.data(friends);
+    } catch (e, st) {
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
+    }
   }
 
   Future<Friend?> addFriend({
@@ -164,13 +180,17 @@ class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
   }
 
   Future<void> loadExpenses() async {
-    state = const AsyncValue.loading();
+    if (!state.hasValue) {
+      state = const AsyncValue.loading();
+    }
     try {
       final repo = ref.read(expenseRepositoryProvider);
       final expenses = await repo.fetchExpensesForFriend(_friendshipId);
       state = AsyncValue.data(expenses.where((e) => !e.isDeleted).toList());
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
     }
   }
 

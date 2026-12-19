@@ -4,16 +4,19 @@ import '../../core/models/profile.dart';
 import '../local/local_cache_service.dart';
 import '../services/supabase_service.dart';
 import 'profile_repository.dart';
+import 'expense_repository.dart' show SyncStatusCallback;
 
 class FriendRepository {
   final SupabaseService supabaseService;
   final ProfileRepository profileRepository;
   final LocalCacheService cacheService;
+  final SyncStatusCallback? onSyncStatus;
 
   FriendRepository({
     required this.supabaseService,
     required this.profileRepository,
     required this.cacheService,
+    this.onSyncStatus,
   });
 
   /// Fetches all friends (both cloud friendships and local offline contacts)
@@ -58,9 +61,14 @@ class FriendRepository {
 
       final result = combinedMap.values.toList();
       await cacheService.saveFriends(result);
+      onSyncStatus?.call(isOffline: false);
       return result;
     } catch (e) {
       debugPrint('Error fetching friends from Supabase: $e');
+      onSyncStatus?.call(
+        isOffline: true,
+        message: 'No internet connection — showing cached friends.',
+      );
       return cached;
     }
   }

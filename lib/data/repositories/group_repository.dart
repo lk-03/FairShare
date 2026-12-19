@@ -6,6 +6,7 @@ import '../../core/models/profile.dart';
 import '../local/local_cache_service.dart';
 import '../services/supabase_service.dart';
 import 'profile_repository.dart';
+import 'expense_repository.dart' show SyncStatusCallback;
 
 String generateInviteCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -17,11 +18,13 @@ class GroupRepository {
   final SupabaseService supabaseService;
   final ProfileRepository profileRepository;
   final LocalCacheService cacheService;
+  final SyncStatusCallback? onSyncStatus;
 
   GroupRepository({
     required this.supabaseService,
     required this.profileRepository,
     required this.cacheService,
+    this.onSyncStatus,
   });
 
   /// Fetches all cohorts that the user belongs to along with member rosters
@@ -59,6 +62,7 @@ class GroupRepository {
           localMembers[lc.id] = cacheService.getCachedMembers(lc.id);
         }
         await cacheService.saveGroups(localCohorts);
+        onSyncStatus?.call(isOffline: false);
         return (cohorts: localCohorts, members: localMembers);
       }
 
@@ -110,9 +114,14 @@ class GroupRepository {
         await cacheService.saveMembers(entry.key, entry.value);
       }
 
+      onSyncStatus?.call(isOffline: false);
       return (cohorts: combinedCohorts, members: membersMap);
     } catch (e, st) {
       debugPrint('[GroupRepository] fetchUserCohorts error: $e\n$st');
+      onSyncStatus?.call(
+        isOffline: true,
+        message: 'No internet connection — showing cached groups.',
+      );
       final cachedCohorts = cacheService.getCachedGroups();
       final Map<String, List<GroupMember>> cachedMembers = {};
       for (final c in cachedCohorts) {

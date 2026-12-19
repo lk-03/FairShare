@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/group.dart';
 import '../../../../core/widgets/group_avatar.dart';
+import '../../../../core/widgets/offline_sync_banner.dart';
 import '../../../../core/widgets/theme_gradient_header.dart';
 import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/expenses_provider.dart';
@@ -239,6 +240,11 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
                       ],
                     ),
                   ),
+                ),
+
+                // Offline/Sync Banner
+                SliverToBoxAdapter(
+                  child: OfflineSyncBanner(onRetry: _loadData),
                 ),
 
                 // Active Groups Section

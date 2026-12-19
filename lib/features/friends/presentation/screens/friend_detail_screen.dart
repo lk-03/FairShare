@@ -11,6 +11,7 @@ import '../../../../core/models/friend.dart';
 import '../../../../core/models/friend_balance.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/widgets/category_icon.dart';
+import '../../../../core/widgets/offline_sync_banner.dart';
 import '../../../../core/widgets/user_avatar.dart';
 import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/friends_provider.dart';
@@ -31,6 +32,28 @@ class FriendDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _FriendDetailScreenState extends ConsumerState<FriendDetailScreen> {
+  String? _loadedFriendshipId;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncInitialFriendExpenses();
+    });
+  }
+
+  void _syncInitialFriendExpenses() {
+    if (!mounted) return;
+    final friends = ref.read(friendsProvider).value ?? [];
+    final friend = friends
+        .where((f) => f.id == widget.friendId || f.friendUserId == widget.friendId)
+        .firstOrNull;
+    final targetId = friend?.id ?? widget.friendId;
+    if (_loadedFriendshipId == targetId) return;
+    _loadedFriendshipId = targetId;
+    ref.read(friendExpensesProvider(targetId).notifier).loadExpenses();
+  }
+
   Future<void> _handleDeleteFriend(Friend friend) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -167,8 +190,10 @@ class _FriendDetailScreenState extends ConsumerState<FriendDetailScreen> {
         child: RefreshIndicator(
           color: colors.cyan,
           onRefresh: () async {
-            ref.invalidate(friendsProvider);
-            ref.invalidate(friendExpensesProvider(friend.id));
+            await Future.wait([
+              ref.read(friendsProvider.notifier).refresh(),
+              ref.read(friendExpensesProvider(friend.id).notifier).loadExpenses(),
+            ]);
           },
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
@@ -211,6 +236,19 @@ class _FriendDetailScreenState extends ConsumerState<FriendDetailScreen> {
                       ),
                     ],
                   ),
+                ),
+              ),
+
+              // Offline/Sync Banner
+              SliverToBoxAdapter(
+                child: OfflineSyncBanner(
+                  onRetry: () async {
+                    await Future.wait([
+                      ref.read(friendsProvider.notifier).refresh(),
+                      ref.read(friendExpensesProvider(friend.id).notifier).loadExpenses(),
+                    ]);
+                  },
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
                 ),
               ),
 

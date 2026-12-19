@@ -9,6 +9,7 @@ import '../../core/utils/csv_member_remapper.dart';
 import '../repositories/expense_repository.dart';
 import 'auth_provider.dart';
 import 'groups_provider.dart';
+import 'sync_status_provider.dart';
 
 final expenseRepositoryProvider = Provider<ExpenseRepository>((ref) {
   final supabase = ref.watch(supabaseServiceProvider);
@@ -18,6 +19,14 @@ final expenseRepositoryProvider = Provider<ExpenseRepository>((ref) {
     supabaseService: supabase,
     profileRepository: profileRepo,
     cacheService: cache,
+    onSyncStatus: ({required bool isOffline, String? message}) {
+      final notifier = ref.read(syncStatusProvider.notifier);
+      if (isOffline) {
+        notifier.markOffline(message);
+      } else {
+        notifier.markOnline();
+      }
+    },
   );
 });
 
@@ -37,14 +46,18 @@ class GroupExpensesNotifier
   }
 
   Future<void> loadExpenses() async {
-    state = const AsyncValue.loading();
+    if (!state.hasValue) {
+      state = const AsyncValue.loading();
+    }
     try {
       final repo = ref.read(expenseRepositoryProvider);
       await repo.purgeExpiredDeletedExpenses(_cohortId);
       final expenses = await repo.fetchExpensesForCohort(_cohortId);
       state = AsyncValue.data(expenses.where((e) => !e.isDeleted).toList());
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
     }
   }
 

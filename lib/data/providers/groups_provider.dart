@@ -7,6 +7,7 @@ import '../../core/models/profile.dart';
 import '../repositories/group_repository.dart';
 import 'auth_provider.dart';
 import 'expenses_provider.dart';
+import 'sync_status_provider.dart';
 
 final groupRepositoryProvider = Provider<GroupRepository>((ref) {
   final supabase = ref.watch(supabaseServiceProvider);
@@ -16,6 +17,14 @@ final groupRepositoryProvider = Provider<GroupRepository>((ref) {
     supabaseService: supabase,
     profileRepository: profileRepo,
     cacheService: cache,
+    onSyncStatus: ({required bool isOffline, String? message}) {
+      final notifier = ref.read(syncStatusProvider.notifier);
+      if (isOffline) {
+        notifier.markOffline(message);
+      } else {
+        notifier.markOnline();
+      }
+    },
   );
 });
 
@@ -35,7 +44,9 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
       return;
     }
 
-    state = const AsyncValue.loading();
+    if (!state.hasValue) {
+      state = const AsyncValue.loading();
+    }
     try {
       final repo = ref.read(groupRepositoryProvider);
       final result = await repo.fetchUserCohorts(currentUser.id);
@@ -44,7 +55,9 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
       // Auto-purge any groups in trash > 15 days
       await repo.purgeExpiredDeletedCohorts(result.cohorts);
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
     }
   }
 

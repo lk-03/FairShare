@@ -6,10 +6,15 @@ import 'package:fairshare/core/models/group.dart';
 import 'package:fairshare/core/models/group_member.dart';
 import 'package:fairshare/core/models/profile.dart';
 import 'package:fairshare/core/models/split.dart';
+import 'package:fairshare/data/local/local_cache_service.dart';
 import 'package:fairshare/data/providers/auth_provider.dart';
 import 'package:fairshare/data/providers/expenses_provider.dart';
 import 'package:fairshare/data/providers/groups_provider.dart';
 import 'package:fairshare/data/providers/needs_provider.dart';
+import 'package:fairshare/data/providers/sync_status_provider.dart';
+import 'package:fairshare/data/repositories/expense_repository.dart';
+import 'package:fairshare/data/repositories/profile_repository.dart';
+import 'package:fairshare/data/services/supabase_service.dart';
 
 void main() {
   late ProviderContainer container;
@@ -203,6 +208,76 @@ void main() {
 
       final staleCount = container.read(staleNeedsCountProvider('grp_needs'));
       expect(staleCount, equals(0)); // Completed items are never stale
+    });
+
+    test('GroupExpensesNotifier preserves cached expenses when offline sync fails',
+        () async {
+      const cohortId = '11111111-1111-4111-8111-111111111111';
+      final cache = LocalCacheService(prefs);
+      final cachedExp = Expense(
+        id: '00000000-0000-4000-8000-000000000055',
+        cohortId: cohortId,
+        title: 'Cached Pizza',
+        totalAmount: 500.0,
+        paidByUserId: 'u_1',
+        splits: const [
+          ExpenseSplit(userId: 'u_1', amount: 250.0),
+          ExpenseSplit(userId: 'u_2', amount: 250.0),
+        ],
+        createdAt: DateTime(2026, 12, 18),
+        updatedAt: DateTime(2026, 12, 18),
+      );
+      await cache.saveExpenses(cohortId, [cachedExp]);
+
+      final offlineContainer = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          expenseRepositoryProvider.overrideWith((ref) {
+            final supa = SupabaseService();
+            return ExpenseRepository(
+              supabaseService: supa,
+              profileRepository: ProfileRepository(
+                supabaseService: supa,
+                cacheService: cache,
+              ),
+              cacheService: cache,
+              isConfiguredOverride: true,
+              onSyncStatus: ({required bool isOffline, String? message}) {
+                final n = ref.read(syncStatusProvider.notifier);
+                if (isOffline) {
+                  n.markOffline(message);
+                } else {
+                  n.markOnline();
+                }
+              },
+              expensePageFetcherOverride: (_, _, _, _) async {
+                throw Exception('SocketException: Failed host lookup');
+              },
+            );
+          }),
+        ],
+      );
+      addTearDown(offlineContainer.dispose);
+
+      // Initial cached state is immediately present
+      final initial =
+          offlineContainer.read(groupExpensesProvider(cohortId)).value ?? [];
+      expect(initial.length, 1);
+      expect(initial.first.title, 'Cached Pizza');
+
+      // During loadExpenses() while offline, cached data stays visible and syncStatus turns offline
+      await offlineContainer
+          .read(groupExpensesProvider(cohortId).notifier)
+          .loadExpenses();
+
+      final afterLoad = offlineContainer.read(groupExpensesProvider(cohortId));
+      expect(afterLoad.hasValue, isTrue);
+      expect(afterLoad.value!.length, 1);
+      expect(afterLoad.value!.first.title, 'Cached Pizza');
+
+      final syncStatus = offlineContainer.read(syncStatusProvider);
+      expect(syncStatus.isOffline, isTrue);
+      expect(syncStatus.showOfflineBanner, isTrue);
     });
   });
 }

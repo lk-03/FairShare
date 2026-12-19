@@ -468,4 +468,173 @@ void main() {
       expect(cacheService.getCachedExpenses(cohortId).first.totalAmount, 150.0);
     });
   });
+
+  group('Paginated History Fetch & Offline Cache Reporting', () {
+    const cohortId = '11111111-1111-4111-8111-111111111111';
+    const friendshipId = '99999999-9999-4999-8999-999999999999';
+    const uid1 = '22222222-2222-4222-8222-222222222222';
+    const uid2 = '33333333-3333-4333-8333-333333333333';
+
+    test('fetchExpensesForCohort paginates expenses and chunks splits past page limits',
+        () async {
+      final allExpenses = List.generate(5, (i) {
+        final id = '00000000-0000-4000-8000-00000000000$i';
+        return {
+          'id': id,
+          'cohort_id': cohortId,
+          'title': 'Expense $i',
+          'category': 'dining',
+          'total_amount': 100.0 + i,
+          'currency': 'INR',
+          'paid_by_user_id': uid1,
+          'split_type': 'equal',
+          'created_at': DateTime(2026, 12, 18 - i).toIso8601String(),
+          'updated_at': DateTime(2026, 12, 18 - i).toIso8601String(),
+        };
+      });
+
+      final allSplits = <Map<String, dynamic>>[];
+      for (int i = 0; i < 5; i++) {
+        final expId = '00000000-0000-4000-8000-00000000000$i';
+        allSplits.add({
+          'id': 'sp_${i}_1',
+          'expense_id': expId,
+          'user_id': uid1,
+          'amount': (100.0 + i) / 2,
+        });
+        allSplits.add({
+          'id': 'sp_${i}_2',
+          'expense_id': expId,
+          'user_id': uid2,
+          'amount': (100.0 + i) / 2,
+        });
+      }
+
+      final List<(int, int)> expenseRanges = [];
+      final List<(int, int, int)> splitCalls = [];
+      bool? lastOffline;
+
+      final repo = ExpenseRepository(
+        supabaseService: supabaseService,
+        profileRepository: profileRepo,
+        cacheService: cacheService,
+        isConfiguredOverride: true,
+        expensePageSize: 2,
+        splitExpenseIdChunkSize: 2,
+        splitPageSize: 2,
+        onSyncStatus: ({required bool isOffline, String? message}) {
+          lastOffline = isOffline;
+        },
+        expensePageFetcherOverride: (col, val, start, end) async {
+          expect(col, 'cohort_id');
+          expect(val, cohortId);
+          expenseRanges.add((start, end));
+          if (start >= allExpenses.length) return [];
+          final sliceEnd = (end + 1) > allExpenses.length
+              ? allExpenses.length
+              : (end + 1);
+          return allExpenses.sublist(start, sliceEnd);
+        },
+        splitPageFetcherOverride: (ids, start, end) async {
+          splitCalls.add((ids.length, start, end));
+          final matching = allSplits
+              .where((s) => ids.contains(s['expense_id']))
+              .toList();
+          if (start >= matching.length) return [];
+          final sliceEnd =
+              (end + 1) > matching.length ? matching.length : (end + 1);
+          return matching.sublist(start, sliceEnd);
+        },
+      );
+
+      final result = await repo.fetchExpensesForCohort(cohortId);
+      expect(result.length, 5);
+      expect(expenseRanges, [(0, 1), (2, 3), (4, 5)]);
+      expect(splitCalls.length, greaterThanOrEqualTo(3));
+      for (final exp in result) {
+        expect(exp.splits.length, 2);
+      }
+      expect(lastOffline, isFalse);
+      expect(cacheService.getCachedExpenses(cohortId).length, 5);
+    });
+
+    test('fetchExpensesForCohort returns cached expenses and marks offline on failure',
+        () async {
+      final cachedExp = Expense(
+        id: '00000000-0000-4000-8000-000000000099',
+        cohortId: cohortId,
+        title: 'Cached Dinner',
+        totalAmount: 420.0,
+        paidByUserId: uid1,
+        splits: const [
+          ExpenseSplit(userId: uid1, amount: 210.0),
+          ExpenseSplit(userId: uid2, amount: 210.0),
+        ],
+        createdAt: DateTime(2026, 12, 17),
+        updatedAt: DateTime(2026, 12, 17),
+      );
+      await cacheService.saveExpenses(cohortId, [cachedExp]);
+
+      bool? lastOffline;
+      String? lastMessage;
+
+      final repo = ExpenseRepository(
+        supabaseService: supabaseService,
+        profileRepository: profileRepo,
+        cacheService: cacheService,
+        isConfiguredOverride: true,
+        onSyncStatus: ({required bool isOffline, String? message}) {
+          lastOffline = isOffline;
+          lastMessage = message;
+        },
+        expensePageFetcherOverride: (_, _, _, _) async {
+          throw Exception('SocketException: Network is unreachable');
+        },
+      );
+
+      final result = await repo.fetchExpensesForCohort(cohortId);
+      expect(result.length, 1);
+      expect(result.first.title, 'Cached Dinner');
+      expect(lastOffline, isTrue);
+      expect(lastMessage, contains('No internet connection'));
+    });
+
+    test('fetchExpensesForFriend returns cached expenses and marks offline on failure',
+        () async {
+      final cachedFriendExp = Expense(
+        id: '00000000-0000-4000-8000-000000000088',
+        cohortId: '',
+        friendshipId: friendshipId,
+        title: '1-on-1 Coffee',
+        totalAmount: 180.0,
+        paidByUserId: uid1,
+        splits: const [
+          ExpenseSplit(userId: uid1, amount: 90.0),
+          ExpenseSplit(userId: uid2, amount: 90.0),
+        ],
+        createdAt: DateTime(2026, 12, 17),
+        updatedAt: DateTime(2026, 12, 17),
+      );
+      await cacheService.saveFriendExpenses(friendshipId, [cachedFriendExp]);
+
+      bool? lastOffline;
+      final repo = ExpenseRepository(
+        supabaseService: supabaseService,
+        profileRepository: profileRepo,
+        cacheService: cacheService,
+        isConfiguredOverride: true,
+        onSyncStatus: ({required bool isOffline, String? message}) {
+          lastOffline = isOffline;
+        },
+        expensePageFetcherOverride: (_, _, _, _) async {
+          throw Exception('ClientException: Failed to fetch');
+        },
+      );
+
+      final result = await repo.fetchExpensesForFriend(friendshipId);
+      expect(result.length, 1);
+      expect(result.first.title, '1-on-1 Coffee');
+      expect(lastOffline, isTrue);
+    });
+  });
 }

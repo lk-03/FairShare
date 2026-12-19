@@ -11,6 +11,7 @@ import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/widgets/category_icon.dart';
 import '../../../../core/widgets/empty_state.dart';
 import '../../../../core/widgets/group_avatar.dart';
+import '../../../../core/widgets/offline_sync_banner.dart';
 import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/expenses_provider.dart';
 import '../../../../data/providers/groups_provider.dart';
@@ -179,6 +180,12 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
 
             // Segmented Sub-Tab Switcher
             _buildSubTabSelector(colors, pendingNeeds, group.isLocal),
+
+            // Offline/Sync Banner
+            OfflineSyncBanner(
+              onRetry: _refresh,
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+            ),
 
             // Swipeable Content
             Expanded(

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/friend.dart';
 import '../../../../core/utils/currency_formatter.dart';
+import '../../../../core/widgets/offline_sync_banner.dart';
 import '../../../../core/widgets/user_avatar.dart';
 import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/friends_provider.dart';
@@ -62,6 +63,14 @@ class _FriendsActivityHubScreenState extends ConsumerState<FriendsActivityHubScr
           children: [
             // Top Hub Header with Segmented Pill Selector
             _buildTopSegmentedHeader(colors, isDesktop),
+
+            // Offline/Sync Banner
+            OfflineSyncBanner(
+              onRetry: () async {
+                await ref.read(friendsProvider.notifier).refresh();
+              },
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            ),
 
             // Tab View Body
             Expanded(

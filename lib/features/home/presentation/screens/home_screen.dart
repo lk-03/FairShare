@@ -4,8 +4,10 @@ import 'package:go_router/go_router.dart';
 import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/expense.dart';
 import '../../../../core/models/group.dart';
+import '../../../../core/widgets/offline_sync_banner.dart';
 import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/expenses_provider.dart';
+import '../../../../data/providers/friends_provider.dart';
 import '../../../../data/providers/groups_provider.dart';
 import '../../../expenses/presentation/widgets/add_expense_sheet.dart';
 import '../../../expenses/presentation/widgets/expense_details_sheet.dart';
@@ -25,8 +27,6 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
-  String? _syncBannerError;
-
   @override
   void initState() {
     super.initState();
@@ -36,18 +36,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _loadInitialData() async {
-    try {
-      ref.read(currentUserProvider.notifier).refresh().ignore();
-      await ref.read(groupsProvider.notifier).loadUserGroups();
-      final groups = ref.read(groupsProvider).value ?? [];
-      for (final cohort in groups) {
-        ref.read(groupExpensesProvider(cohort.id).notifier).loadExpenses();
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _syncBannerError = 'Offline mode: using cached data.');
-      }
+    ref.read(currentUserProvider.notifier).refresh().ignore();
+    await ref.read(groupsProvider.notifier).loadUserGroups();
+
+    final groups = ref.read(groupsProvider).value ?? [];
+    final activeGroups = groups.where((g) => !g.isDeleted).toList();
+    for (int i = 0; i < activeGroups.length; i += 4) {
+      final end = (i + 4) > activeGroups.length ? activeGroups.length : i + 4;
+      await Future.wait(
+        activeGroups
+            .sublist(i, end)
+            .map((c) => ref.read(groupExpensesProvider(c.id).notifier).loadExpenses()),
+      );
     }
+
+    // Proactively pre-cache 1-on-1 friend expenses while online
+    try {
+      final friends = await ref.read(friendsProvider.future);
+      final accepted = friends.where((f) => f.isAccepted || f.isLocal).toList();
+      for (int i = 0; i < accepted.length; i += 4) {
+        final end = (i + 4) > accepted.length ? accepted.length : i + 4;
+        await Future.wait(
+          accepted
+              .sublist(i, end)
+              .map((f) => ref.read(friendExpensesProvider(f.id).notifier).loadExpenses()),
+        );
+      }
+    } catch (_) {}
   }
 
   void _handleAddExpense() {
@@ -150,54 +165,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
 
               // Offline/Sync Banner
-              if (_syncBannerError != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: const Color(0xFFF59E0B).withValues(alpha: 0.3),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.cloud_off_rounded,
-                          size: 18,
-                          color: Color(0xFFF59E0B),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _syncBannerError!,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFFF59E0B),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(
-                            Icons.close_rounded,
-                            size: 16,
-                            color: Color(0xFFF59E0B),
-                          ),
-                          onPressed: () => setState(() => _syncBannerError = null),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              OfflineSyncBanner(
+                onRetry: _loadInitialData,
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+              ),
 
               // Surface Content
               Padding(
