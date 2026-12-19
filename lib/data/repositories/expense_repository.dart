@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/models/expense.dart';
 import '../../core/models/split.dart';
@@ -11,16 +13,149 @@ import '../local/local_cache_service.dart';
 import '../services/supabase_service.dart';
 import 'profile_repository.dart';
 
+/// Exception thrown when an expense write or validation fails to sync.
+class ExpenseSyncException implements Exception {
+  final String message;
+  final bool isOffline;
+
+  const ExpenseSyncException(this.message, {this.isOffline = false});
+
+  @override
+  String toString() => message;
+}
+
+typedef AtomicExpenseRpcExecutor = Future<Map<String, dynamic>> Function(
+  String functionName,
+  Map<String, dynamic> params,
+);
+
+typedef MemberIdResolver =
+    Future<({String currentUserId, Set<String> validMemberUserIds})> Function(
+  Expense expense,
+  bool is1on1,
+);
+
 class ExpenseRepository {
   final SupabaseService supabaseService;
   final ProfileRepository profileRepository;
   final LocalCacheService cacheService;
+  @visibleForTesting
+  final AtomicExpenseRpcExecutor? rpcExecutorOverride;
+  @visibleForTesting
+  final MemberIdResolver? memberResolverOverride;
+  @visibleForTesting
+  final bool? isConfiguredOverride;
 
   ExpenseRepository({
     required this.supabaseService,
     required this.profileRepository,
     required this.cacheService,
+    this.rpcExecutorOverride,
+    this.memberResolverOverride,
+    this.isConfiguredOverride,
   });
+
+  bool get _isCloudConfigured =>
+      isConfiguredOverride ?? supabaseService.isConfigured;
+
+  bool _isCloudTarget(String destId, {String? expenseId, bool requireExpenseUuid = false}) {
+    if (!_isCloudConfigured || !isUuid(destId) || destId.startsWith('local_')) {
+      return false;
+    }
+    if (requireExpenseUuid && !isUuid(expenseId)) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool _isNetworkFailure(Object error) {
+    if (error is TimeoutException) return true;
+    final msg = error.toString().toLowerCase();
+    return msg.contains('socketexception') ||
+        msg.contains('clientexception') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('connection refused') ||
+        msg.contains('connection reset') ||
+        msg.contains('connection closed') ||
+        msg.contains('connection terminated') ||
+        msg.contains('timed out') ||
+        msg.contains('xmlhttprequest') ||
+        msg.contains('failed to fetch');
+  }
+
+  static bool _isMissingRpcError(Object error) {
+    if (error is PostgrestException) {
+      return error.code == 'PGRST202' ||
+          error.code == '42883' ||
+          error.message.contains('Could not find the function');
+    }
+    return false;
+  }
+
+  static bool _shouldRetryWithExactSplitType(
+    Object error,
+    Map<String, dynamic> payload,
+  ) {
+    if (_isNetworkFailure(error) || _isMissingRpcError(error)) return false;
+    final rawSplitType = payload['split_type'] as String?;
+    return rawSplitType == 'shares' || rawSplitType == 'adjustment';
+  }
+
+  static Map<String, dynamic> _applyExactSplitTypeFallback(
+    Map<String, dynamic> payload,
+  ) {
+    final updated = Map<String, dynamic>.from(payload);
+    final rawSplitType = updated['split_type'] as String?;
+    final baseNotes = updated['notes'] as String?;
+    final typeTag = '[FS_SPLIT_TYPE: $rawSplitType]';
+    updated['split_type'] = 'exact';
+    updated['notes'] = (baseNotes == null || baseNotes.isEmpty)
+        ? typeTag
+        : '$baseNotes\n$typeTag';
+    return updated;
+  }
+
+  Future<Map<String, dynamic>> _callRpc(
+    String functionName,
+    Map<String, dynamic> params,
+  ) async {
+    if (rpcExecutorOverride != null) {
+      return rpcExecutorOverride!(functionName, params);
+    }
+    final result = await supabaseService.client.rpc(
+      functionName,
+      params: params,
+    );
+    if (result is Map<String, dynamic>) {
+      return result;
+    }
+    if (result is Map) {
+      return Map<String, dynamic>.from(result);
+    }
+    throw ExpenseSyncException(
+      'Unexpected server response from $functionName.',
+    );
+  }
+
+  ExpenseSyncException _mapWriteException(Object error, {required String action}) {
+    if (error is ExpenseSyncException) return error;
+    if (_isNetworkFailure(error)) {
+      return const ExpenseSyncException(
+        'No internet connection. Please connect to the internet to save this expense.',
+        isOffline: true,
+      );
+    }
+    if (error is PostgrestException) {
+      if (error.message.contains('EMPTY_SPLITS')) {
+        return const ExpenseSyncException(
+          'Cannot save an expense without split details.',
+        );
+      }
+      return ExpenseSyncException('Failed to $action expense: ${error.message}');
+    }
+    return ExpenseSyncException('Failed to $action expense: $error');
+  }
 
   /// Fetches all expenses and their associated splits for a specific cohort
   Future<List<Expense>> fetchExpensesForCohort(String cohortId) async {
@@ -164,39 +299,43 @@ class ExpenseRepository {
     final is1on1 = effectiveExpense.is1on1;
     final destId = effectiveExpense.destinationId;
 
-    // Optimistically update local cache
     final currentExpenses = is1on1
         ? cacheService.getCachedFriendExpenses(destId)
         : cacheService.getCachedExpenses(destId);
 
-    if (is1on1) {
-      await cacheService.saveFriendExpenses(
-        destId,
-        [effectiveExpense, ...currentExpenses],
-      );
-    } else {
-      await cacheService.saveExpenses(
-        destId,
-        [effectiveExpense, ...currentExpenses],
-      );
-    }
-
-    if (!supabaseService.isConfigured ||
-        !isUuid(destId) ||
-        destId.startsWith('local_')) {
+    if (!_isCloudTarget(destId)) {
+      if (is1on1) {
+        await cacheService.saveFriendExpenses(
+          destId,
+          [effectiveExpense, ...currentExpenses],
+        );
+      } else {
+        await cacheService.saveExpenses(
+          destId,
+          [effectiveExpense, ...currentExpenses],
+        );
+      }
       return effectiveExpense;
     }
 
-    try {
-      final resolved = await _resolveValidMemberIdsForExpense(
-        expense: expense,
-        is1on1: is1on1,
+    if (effectiveExpense.totalAmount > 0 && effectiveExpense.splits.isEmpty) {
+      throw const ExpenseSyncException(
+        'Cannot save an expense without split details.',
       );
+    }
+
+    try {
+      final resolved = memberResolverOverride != null
+          ? await memberResolverOverride!(effectiveExpense, is1on1)
+          : await _resolveValidMemberIdsForExpense(
+              expense: effectiveExpense,
+              is1on1: is1on1,
+            );
 
       final built = buildBatchExpensePayload(
-        exp: expense,
-        cohortId: is1on1 ? '' : expense.cohortId,
-        friendshipId: is1on1 ? expense.friendshipId : null,
+        exp: effectiveExpense,
+        cohortId: is1on1 ? '' : effectiveExpense.cohortId,
+        friendshipId: is1on1 ? effectiveExpense.friendshipId : null,
         proxyUserId: resolved.currentUserId,
         validMemberUserIds: resolved.validMemberUserIds,
         preserveSplitType: true,
@@ -209,40 +348,17 @@ class ExpenseRepository {
 
       Map<String, dynamic> expRow;
       try {
-        expRow = await supabaseService.client
-            .from('expenses')
-            .insert(insertPayload)
-            .select()
-            .single();
+        expRow = await _createExpenseAtomically(insertPayload, built.splitRows);
       } catch (insertErr) {
-        final rawSplitType = insertPayload['split_type'] as String?;
-        if (rawSplitType == 'shares' || rawSplitType == 'adjustment') {
-          final baseNotes = insertPayload['notes'] as String?;
-          final typeTag = '[FS_SPLIT_TYPE: $rawSplitType]';
-          insertPayload['split_type'] = 'exact';
-          insertPayload['notes'] = (baseNotes == null || baseNotes.isEmpty)
-              ? typeTag
-              : '$baseNotes\n$typeTag';
-          expRow = await supabaseService.client
-              .from('expenses')
-              .insert(insertPayload)
-              .select()
-              .single();
+        if (_shouldRetryWithExactSplitType(insertErr, insertPayload)) {
+          final fallbackPayload = _applyExactSplitTypeFallback(insertPayload);
+          expRow = await _createExpenseAtomically(
+            fallbackPayload,
+            built.splitRows,
+          );
         } else {
-          debugPrint('[ExpenseRepository] createExpense error: $insertErr');
           rethrow;
         }
-      }
-
-      final savedId = expRow['id'] as String;
-
-      if (built.splitRows.isNotEmpty) {
-        final splitPayloads = built.splitRows
-            .map((s) => {...s, 'expense_id': savedId})
-            .toList();
-        await supabaseService.client
-            .from('expense_splits')
-            .insert(splitPayloads);
       }
 
       final savedExpense = Expense.fromJson({
@@ -251,7 +367,6 @@ class ExpenseRepository {
         'payers': expense.payers.map((p) => p.toJson()).toList(),
       });
 
-      // Update cache with server-saved record
       final updatedExpenses = currentExpenses
           .where((e) => e.id != expense.id && e.id != savedExpense.id)
           .toList();
@@ -269,8 +384,59 @@ class ExpenseRepository {
       }
 
       return savedExpense;
-    } catch (_) {
-      return effectiveExpense;
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] createExpense error: $e\n$st');
+      throw _mapWriteException(e, action: 'save');
+    }
+  }
+
+  Future<Map<String, dynamic>> _createExpenseAtomically(
+    Map<String, dynamic> insertPayload,
+    List<Map<String, dynamic>> splitRows,
+  ) async {
+    try {
+      return await _callRpc(
+        'create_expense_with_splits',
+        {
+          'p_expense': insertPayload,
+          'p_splits': splitRows,
+        },
+      );
+    } catch (rpcErr) {
+      if (!_isMissingRpcError(rpcErr) || rpcExecutorOverride != null) {
+        rethrow;
+      }
+
+      debugPrint(
+        '[ExpenseRepository] create_expense_with_splits RPC missing; using guarded fallback.',
+      );
+      final expRow = await supabaseService.client
+          .from('expenses')
+          .insert(insertPayload)
+          .select()
+          .single();
+
+      final savedId = expRow['id'] as String;
+      if (splitRows.isNotEmpty) {
+        try {
+          final splitPayloads = splitRows
+              .map((s) => {...s, 'expense_id': savedId})
+              .toList();
+          await supabaseService.client
+              .from('expense_splits')
+              .insert(splitPayloads);
+        } catch (splitErr) {
+          // Best-effort rollback so we never leave an orphan expense without splits
+          try {
+            await supabaseService.client
+                .from('expenses')
+                .delete()
+                .eq('id', savedId);
+          } catch (_) {}
+          rethrow;
+        }
+      }
+      return expRow;
     }
   }
 
@@ -654,7 +820,6 @@ class ExpenseRepository {
     final is1on1 = expense.is1on1;
     final destId = expense.destinationId;
 
-    // Update local cache
     final currentExpenses = is1on1
         ? cacheService.getCachedFriendExpenses(destId)
         : cacheService.getCachedExpenses(destId);
@@ -662,21 +827,28 @@ class ExpenseRepository {
       return e.id == expense.id ? expense : e;
     }).toList();
 
-    if (is1on1) {
-      await cacheService.saveFriendExpenses(destId, updatedList);
-    } else {
-      await cacheService.saveExpenses(destId, updatedList);
-    }
-
-    if (!supabaseService.isConfigured || !isUuid(expense.id)) {
+    if (!_isCloudTarget(destId, expenseId: expense.id, requireExpenseUuid: true)) {
+      if (is1on1) {
+        await cacheService.saveFriendExpenses(destId, updatedList);
+      } else {
+        await cacheService.saveExpenses(destId, updatedList);
+      }
       return expense;
     }
 
-    try {
-      final resolved = await _resolveValidMemberIdsForExpense(
-        expense: expense,
-        is1on1: is1on1,
+    if (expense.totalAmount > 0 && expense.splits.isEmpty) {
+      throw const ExpenseSyncException(
+        'Cannot save an expense without split details.',
       );
+    }
+
+    try {
+      final resolved = memberResolverOverride != null
+          ? await memberResolverOverride!(expense, is1on1)
+          : await _resolveValidMemberIdsForExpense(
+              expense: expense,
+              is1on1: is1on1,
+            );
 
       final built = buildBatchExpensePayload(
         exp: expense,
@@ -702,43 +874,22 @@ class ExpenseRepository {
 
       Map<String, dynamic> expRow;
       try {
-        expRow = await supabaseService.client
-            .from('expenses')
-            .update(updatePayload)
-            .eq('id', expense.id)
-            .select()
-            .single();
+        expRow = await _updateExpenseAtomically(
+          expense.id,
+          updatePayload,
+          built.splitRows,
+        );
       } catch (updateErr) {
-        final rawSplitType = updatePayload['split_type'] as String?;
-        if (rawSplitType == 'shares' || rawSplitType == 'adjustment') {
-          final baseNotes = updatePayload['notes'] as String?;
-          final typeTag = '[FS_SPLIT_TYPE: $rawSplitType]';
-          updatePayload['split_type'] = 'exact';
-          updatePayload['notes'] = (baseNotes == null || baseNotes.isEmpty)
-              ? typeTag
-              : '$baseNotes\n$typeTag';
-          expRow = await supabaseService.client
-              .from('expenses')
-              .update(updatePayload)
-              .eq('id', expense.id)
-              .select()
-              .single();
+        if (_shouldRetryWithExactSplitType(updateErr, updatePayload)) {
+          final fallbackPayload = _applyExactSplitTypeFallback(updatePayload);
+          expRow = await _updateExpenseAtomically(
+            expense.id,
+            fallbackPayload,
+            built.splitRows,
+          );
         } else {
-          debugPrint('[ExpenseRepository] updateExpense error: $updateErr');
           rethrow;
         }
-      }
-
-      // Refresh splits: delete and re-insert
-      await supabaseService.client
-          .from('expense_splits')
-          .delete()
-          .eq('expense_id', expense.id);
-
-      if (built.splitRows.isNotEmpty) {
-        await supabaseService.client
-            .from('expense_splits')
-            .insert(built.splitRows);
       }
 
       final saved = Expense.fromJson({
@@ -757,8 +908,51 @@ class ExpenseRepository {
 
       return saved;
     } catch (e, st) {
-      debugPrint('[ExpenseRepository] updateExpense catch: $e\n$st');
-      return expense;
+      debugPrint('[ExpenseRepository] updateExpense error: $e\n$st');
+      throw _mapWriteException(e, action: 'update');
+    }
+  }
+
+  Future<Map<String, dynamic>> _updateExpenseAtomically(
+    String expenseId,
+    Map<String, dynamic> updatePayload,
+    List<Map<String, dynamic>> splitRows,
+  ) async {
+    try {
+      return await _callRpc(
+        'update_expense_with_splits',
+        {
+          'p_expense_id': expenseId,
+          'p_expense': updatePayload,
+          'p_splits': splitRows,
+        },
+      );
+    } catch (rpcErr) {
+      if (!_isMissingRpcError(rpcErr) || rpcExecutorOverride != null) {
+        rethrow;
+      }
+
+      debugPrint(
+        '[ExpenseRepository] update_expense_with_splits RPC missing; using sequential fallback.',
+      );
+      final expRow = await supabaseService.client
+          .from('expenses')
+          .update(updatePayload)
+          .eq('id', expenseId)
+          .select()
+          .single();
+
+      await supabaseService.client
+          .from('expense_splits')
+          .delete()
+          .eq('expense_id', expenseId);
+
+      if (splitRows.isNotEmpty) {
+        await supabaseService.client
+            .from('expense_splits')
+            .insert(splitRows);
+      }
+      return expRow;
     }
   }
 

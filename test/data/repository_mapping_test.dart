@@ -278,4 +278,194 @@ void main() {
       expect(fallbackRehydrated.notes, isNull);
     });
   });
+
+  group('Atomic Expense Writes & Offline Upload Blocking', () {
+    const cohortId = '11111111-1111-4111-8111-111111111111';
+    const uid1 = '22222222-2222-4222-8222-222222222222';
+    const uid2 = '33333333-3333-4333-8333-333333333333';
+    const expId = '44444444-4444-4444-8444-444444444444';
+
+    test('rejects positive cloud expense with empty splits before network or cache write',
+        () async {
+      bool rpcCalled = false;
+      final repo = ExpenseRepository(
+        supabaseService: supabaseService,
+        profileRepository: profileRepo,
+        cacheService: cacheService,
+        isConfiguredOverride: true,
+        rpcExecutorOverride: (_, _) async {
+          rpcCalled = true;
+          return {};
+        },
+      );
+
+      final invalidExpense = Expense(
+        id: 'exp_empty',
+        cohortId: cohortId,
+        title: 'Broken Split',
+        totalAmount: 130.0,
+        paidByUserId: uid1,
+        splits: const [],
+        createdAt: DateTime(2026, 12, 17),
+        updatedAt: DateTime(2026, 12, 17),
+      );
+
+      await expectLater(
+        repo.createExpense(invalidExpense),
+        throwsA(
+          isA<ExpenseSyncException>().having(
+            (e) => e.message,
+            'message',
+            contains('without split details'),
+          ),
+        ),
+      );
+      expect(rpcCalled, isFalse);
+      expect(cacheService.getCachedExpenses(cohortId), isEmpty);
+    });
+
+    test('cloud createExpense calls create_expense_with_splits RPC atomically',
+        () async {
+      String? calledFn;
+      Map<String, dynamic>? calledParams;
+
+      final repo = ExpenseRepository(
+        supabaseService: supabaseService,
+        profileRepository: profileRepo,
+        cacheService: cacheService,
+        isConfiguredOverride: true,
+        memberResolverOverride: (_, _) async => (
+          currentUserId: uid1,
+          validMemberUserIds: {uid1, uid2},
+        ),
+        rpcExecutorOverride: (fn, params) async {
+          calledFn = fn;
+          calledParams = params;
+          final expPayload =
+              Map<String, dynamic>.from(params['p_expense'] as Map);
+          return {
+            ...expPayload,
+            'id': expId,
+          };
+        },
+      );
+
+      final exp = Expense(
+        id: 'exp_temp_1',
+        cohortId: cohortId,
+        title: 'baavas',
+        totalAmount: 130.0,
+        paidByUserId: uid1,
+        splits: const [
+          ExpenseSplit(userId: uid1, amount: 65.0),
+          ExpenseSplit(userId: uid2, amount: 65.0),
+        ],
+        createdAt: DateTime(2026, 12, 17),
+        updatedAt: DateTime(2026, 12, 17),
+      );
+
+      final saved = await repo.createExpense(exp);
+      expect(calledFn, 'create_expense_with_splits');
+      expect((calledParams!['p_splits'] as List).length, 2);
+      expect(saved.id, expId);
+      expect(saved.splits.length, 2);
+
+      final cached = cacheService.getCachedExpenses(cohortId);
+      expect(cached.length, 1);
+      expect(cached.first.id, expId);
+    });
+
+    test('cloud createExpense blocks offline failure and does not pollute cache',
+        () async {
+      final repo = ExpenseRepository(
+        supabaseService: supabaseService,
+        profileRepository: profileRepo,
+        cacheService: cacheService,
+        isConfiguredOverride: true,
+        memberResolverOverride: (_, _) async => (
+          currentUserId: uid1,
+          validMemberUserIds: {uid1, uid2},
+        ),
+        rpcExecutorOverride: (_, _) async {
+          throw Exception('SocketException: Failed host lookup');
+        },
+      );
+
+      final exp = Expense(
+        id: 'exp_temp_offline',
+        cohortId: cohortId,
+        title: 'Offline Dinner',
+        totalAmount: 200.0,
+        paidByUserId: uid1,
+        splits: const [
+          ExpenseSplit(userId: uid1, amount: 100.0),
+          ExpenseSplit(userId: uid2, amount: 100.0),
+        ],
+        createdAt: DateTime(2026, 12, 17),
+        updatedAt: DateTime(2026, 12, 17),
+      );
+
+      await expectLater(
+        repo.createExpense(exp),
+        throwsA(
+          isA<ExpenseSyncException>()
+              .having((e) => e.isOffline, 'isOffline', isTrue)
+              .having((e) => e.message, 'message', contains('No internet')),
+        ),
+      );
+      expect(cacheService.getCachedExpenses(cohortId), isEmpty);
+    });
+
+    test('cloud updateExpense calls update_expense_with_splits and handles shares fallback',
+        () async {
+      final existing = Expense(
+        id: expId,
+        cohortId: cohortId,
+        title: 'baavas',
+        totalAmount: 130.0,
+        paidByUserId: uid1,
+        splitType: SplitType.shares,
+        splits: const [
+          ExpenseSplit(userId: uid1, amount: 65.0, shares: 1.0),
+          ExpenseSplit(userId: uid2, amount: 65.0, shares: 1.0),
+        ],
+        createdAt: DateTime(2026, 12, 17),
+        updatedAt: DateTime(2026, 12, 17),
+      );
+      await cacheService.saveExpenses(cohortId, [existing]);
+
+      int callCount = 0;
+      final repo = ExpenseRepository(
+        supabaseService: supabaseService,
+        profileRepository: profileRepo,
+        cacheService: cacheService,
+        isConfiguredOverride: true,
+        memberResolverOverride: (_, _) async => (
+          currentUserId: uid1,
+          validMemberUserIds: {uid1, uid2},
+        ),
+        rpcExecutorOverride: (fn, params) async {
+          expect(fn, 'update_expense_with_splits');
+          expect(params['p_expense_id'], expId);
+          callCount++;
+          final expPayload =
+              Map<String, dynamic>.from(params['p_expense'] as Map);
+          if (callCount == 1 && expPayload['split_type'] == 'shares') {
+            throw Exception('violates check constraint "expenses_split_type_check"');
+          }
+          return {
+            ...expPayload,
+            'id': expId,
+            'cohort_id': cohortId,
+          };
+        },
+      );
+
+      final updated = await repo.updateExpense(existing.copyWith(totalAmount: 150.0));
+      expect(callCount, 2);
+      expect(updated.totalAmount, 150.0);
+      expect(updated.splitType, SplitType.shares);
+      expect(cacheService.getCachedExpenses(cohortId).first.totalAmount, 150.0);
+    });
+  });
 }

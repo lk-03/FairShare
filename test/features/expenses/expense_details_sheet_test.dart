@@ -185,6 +185,56 @@ void main() {
     expect(find.text('₹200.00'), findsOneWidget);
     expect(find.text('₹100.00'), findsOneWidget);
   });
+
+  testWidgets('ExpenseDetailsSheet displays missing-splits warning when splits are empty',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    final missingSplitsExpense = testExpense.copyWith(
+      title: 'baavas',
+      totalAmount: 130.0,
+      splits: const [],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1').overrideWith(
+            () => _MockExpenses('cohort_test_1', [missingSplitsExpense]),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: Scaffold(
+            body: ExpenseDetailsSheet(
+              cohortId: 'cohort_test_1',
+              expense: missingSplitsExpense,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'Split details are missing for this expense. Tap Edit to assign who owes.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextButton, 'Edit'), findsOneWidget);
+  });
 }
 
 class _MockCurrentUser extends CurrentUserNotifier {

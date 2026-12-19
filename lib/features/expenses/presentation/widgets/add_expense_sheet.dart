@@ -660,7 +660,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
       }
     } catch (e) {
       if (mounted) {
-        _setError('Error saving expense: $e');
+        _setError(e.toString());
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
