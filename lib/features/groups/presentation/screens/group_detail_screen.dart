@@ -30,10 +30,12 @@ import '../widgets/settlement_share_sheet.dart';
 
 class GroupDetailScreen extends ConsumerStatefulWidget {
   final String groupId;
+  final String? initialExpenseId;
 
   const GroupDetailScreen({
     super.key,
     required this.groupId,
+    this.initialExpenseId,
   });
 
   @override
@@ -43,6 +45,7 @@ class GroupDetailScreen extends ConsumerStatefulWidget {
 class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
   int _selectedTab = 0; // 0: Ledger, 1: Spendings, 2: House Cart
   bool _isMembersExpanded = false;
+  String? _openedInitialExpenseId;
   late final PageController _pageController;
 
   @override
@@ -54,6 +57,15 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
       ref.read(groupExpensesProvider(widget.groupId).notifier).loadExpenses();
       ref.read(groupNeedsProvider(widget.groupId).notifier).loadNeeds();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant GroupDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.groupId != widget.groupId ||
+        oldWidget.initialExpenseId != widget.initialExpenseId) {
+      _openedInitialExpenseId = null;
+    }
   }
 
   @override
@@ -160,6 +172,22 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
     final members = ref.watch(groupMembersProvider(widget.groupId));
     final expensesAsync = ref.watch(groupExpensesProvider(widget.groupId));
     final expenses = expensesAsync.value ?? [];
+
+    final targetExpenseId = widget.initialExpenseId;
+    if (targetExpenseId != null &&
+        targetExpenseId.isNotEmpty &&
+        _openedInitialExpenseId != targetExpenseId) {
+      final targetExpense =
+          expenses.where((e) => e.id == targetExpenseId).firstOrNull;
+      if (targetExpense != null) {
+        _openedInitialExpenseId = targetExpenseId;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _handleExpenseTap(targetExpense);
+          }
+        });
+      }
+    }
     final debts = ref.watch(groupDebtsProvider(widget.groupId));
     final memberBalances = ref.watch(groupMemberBalancesProvider(widget.groupId));
     final userBalance = ref.watch(userNetBalanceProvider(widget.groupId));

@@ -121,12 +121,14 @@ serve(async (req: Request) => {
     let title = 'FairShare Alert';
     let body = 'You have a new update in your group.';
     let cohortId: string | null = null;
+    let expenseId: string | null = null;
     let senderUserId: string | null = null;
     let clickRoute = '/activity';
 
     // 1. Determine notification details based on webhook table
     if (table === 'expenses') {
       cohortId = record.cohort_id;
+      expenseId = record.id || null;
       senderUserId = record.paid_by_user_id;
       const expenseTitle = record.title || 'Expense';
       const amount = record.total_amount != null ? `₹${record.total_amount}` : '';
@@ -145,10 +147,12 @@ serve(async (req: Request) => {
       payerName = payerName || 'A member';
       title = `${expenseTitle} ${amount}`.trim();
       body = `${payerName} added a new expense.`;
-      clickRoute = cohortId ? `/groups/${cohortId}` : '/activity';
+      clickRoute = cohortId
+        ? (expenseId ? `/groups/${cohortId}?expenseId=${expenseId}` : `/groups/${cohortId}`)
+        : '/activity';
     } else if (table === 'comments') {
       senderUserId = record.user_id;
-      const expenseId = record.expense_id;
+      expenseId = record.expense_id || null;
       const commentContent = record.content || '';
 
       // Get expense details to know cohort & title
@@ -178,7 +182,9 @@ serve(async (req: Request) => {
         commenter?.username?.trim() ||
         'Someone';
       body = `${name}: "${commentContent}"`;
-      clickRoute = cohortId ? `/groups/${cohortId}` : '/activity';
+      clickRoute = cohortId
+        ? (expenseId ? `/groups/${cohortId}?expenseId=${expenseId}` : `/groups/${cohortId}`)
+        : '/activity';
     } else if (table === 'shared_list_items') {
       cohortId = record.cohort_id;
       // In shared_list_items, the user column is added_by_user_id
@@ -282,6 +288,7 @@ serve(async (req: Request) => {
                 },
                 data: {
                   cohort_id: cohortId,
+                  expense_id: expenseId || '',
                   route: clickRoute,
                   sender_user_id: senderUserId || '',
                 },

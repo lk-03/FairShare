@@ -32,6 +32,23 @@ class _TransactionCommentsSectionState
   void initState() {
     super.initState();
     _commentController.addListener(_handleTextChange);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(expenseCommentsProvider(widget.expenseId).notifier).loadComments();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant TransactionCommentsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expenseId != widget.expenseId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(expenseCommentsProvider(widget.expenseId).notifier).loadComments();
+        }
+      });
+    }
   }
 
   @override
@@ -98,6 +115,12 @@ class _TransactionCommentsSectionState
           .addComment(text);
     } catch (e) {
       if (mounted) {
+        // Restore unsent comment text so the user can retry once online
+        if (_commentController.text.isEmpty) {
+          _commentController.text = text;
+          _commentController.selection =
+              TextSelection.collapsed(offset: text.length);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Failed to add comment: $e'),

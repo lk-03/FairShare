@@ -279,5 +279,27 @@ void main() {
       expect(syncStatus.isOffline, isTrue);
       expect(syncStatus.showOfflineBanner, isTrue);
     });
+
+    test('SyncStatusNotifier increments reconnectVersion only on offline->online or explicit resync',
+        () {
+      final notifier = container.read(syncStatusProvider.notifier);
+
+      expect(container.read(syncStatusProvider).reconnectVersion, 0);
+
+      // Already online -> markOnline does not bump reconnectVersion
+      notifier.markOnline();
+      expect(container.read(syncStatusProvider).reconnectVersion, 0);
+
+      // Going offline then back online bumps reconnectVersion once
+      notifier.markOffline('No internet');
+      expect(container.read(syncStatusProvider).isOffline, isTrue);
+      notifier.markOnline();
+      expect(container.read(syncStatusProvider).isOffline, isFalse);
+      expect(container.read(syncStatusProvider).reconnectVersion, 1);
+
+      // Explicit foreground-resume resync bumps reconnectVersion
+      notifier.triggerReconnectResync();
+      expect(container.read(syncStatusProvider).reconnectVersion, 2);
+    });
   });
 }

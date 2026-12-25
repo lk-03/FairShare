@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fairshare/config/theme/app_theme.dart';
+import 'package:fairshare/core/models/comment.dart';
 import 'package:fairshare/core/models/expense.dart';
 import 'package:fairshare/core/models/group.dart';
 import 'package:fairshare/core/models/group_member.dart';
@@ -235,6 +236,62 @@ void main() {
     );
     expect(find.widgetWithText(TextButton, 'Edit'), findsOneWidget);
   });
+
+  testWidgets('ExpenseDetailsSheet triggers loadComments on mount and renders peer comments',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    final peerComment = TransactionComment(
+      id: 'comm_peer_1',
+      expenseId: 'exp_test_1',
+      userId: 'user_sam',
+      content: 'Yep you owe half of this!',
+      createdAt: DateTime(2026, 1, 2, 10, 0),
+    );
+    final mockCommentsNotifier = _MockExpenseComments('exp_test_1', [peerComment]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1').overrideWith(
+            () => _MockExpenses('cohort_test_1', [testExpense]),
+          ),
+          expenseCommentsProvider('exp_test_1').overrideWith(
+            () => mockCommentsNotifier,
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: Scaffold(
+            body: ExpenseDetailsSheet(
+              cohortId: 'cohort_test_1',
+              expense: testExpense,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(mockCommentsNotifier.loadCalled, isTrue);
+    expect(find.text('DISCUSSION & NOTES (1)'), findsOneWidget);
+    expect(find.text('Sam Altman'), findsWidgets);
+    expect(
+      find.text('Yep you owe half of this!', findRichText: true),
+      findsOneWidget,
+    );
+  });
 }
 
 class _MockCurrentUser extends CurrentUserNotifier {
@@ -265,4 +322,20 @@ class _MockExpenses extends GroupExpensesNotifier {
 
   @override
   Future<void> loadExpenses() async {}
+}
+
+class _MockExpenseComments extends ExpenseCommentsNotifier {
+  final List<TransactionComment> _loadedComments;
+  bool loadCalled = false;
+
+  _MockExpenseComments(super.expenseId, this._loadedComments);
+
+  @override
+  AsyncValue<List<TransactionComment>> build() => const AsyncValue.data([]);
+
+  @override
+  Future<void> loadComments() async {
+    loadCalled = true;
+    state = AsyncValue.data(_loadedComments);
+  }
 }

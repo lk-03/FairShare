@@ -193,6 +193,38 @@ void main() {
 
     expect(find.text('GROUP SPENDINGS OVERVIEW'), findsOneWidget);
   });
+
+  testWidgets('GroupDetailScreen auto-opens ExpenseDetailsSheet when initialExpenseId is set',
+      (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1')
+              .overrideWith(() => _MockExpenses('cohort_test_1', [testExpense])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: const GroupDetailScreen(
+            groupId: 'cohort_test_1',
+            initialExpenseId: 'exp_test_1',
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // ExpenseDetailsSheet opens automatically for the targeted expense
+    expect(find.text('Expense Details'), findsOneWidget);
+    expect(find.text('SPLIT BREAKDOWN (EQUAL)'), findsOneWidget);
+  });
 }
 
 class _MockCurrentUser extends CurrentUserNotifier {

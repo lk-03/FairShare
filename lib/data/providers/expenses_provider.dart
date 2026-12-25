@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/algorithms/debt_simplifier.dart';
 import '../../core/models/activity_item.dart';
 import '../../core/models/comment.dart';
@@ -6,7 +7,9 @@ import '../../core/models/direct_debt.dart';
 import '../../core/models/expense.dart';
 import '../../core/models/expense_shortcut.dart';
 import '../../core/utils/csv_member_remapper.dart';
+import '../../core/utils/debounced_realtime_helper.dart';
 import '../repositories/expense_repository.dart';
+import '../services/supabase_service.dart';
 import 'auth_provider.dart';
 import 'groups_provider.dart';
 import 'sync_status_provider.dart';
@@ -33,6 +36,7 @@ final expenseRepositoryProvider = Provider<ExpenseRepository>((ref) {
 class GroupExpensesNotifier
     extends Notifier<AsyncValue<List<Expense>>> {
   late final String _cohortId;
+  DebouncedRealtimeHelper? _realtime;
 
   GroupExpensesNotifier(String cohortId) {
     _cohortId = cohortId;
@@ -40,12 +44,50 @@ class GroupExpensesNotifier
 
   @override
   AsyncValue<List<Expense>> build() {
+    _realtime?.dispose();
+    final helper = DebouncedRealtimeHelper(onRefresh: loadExpenses);
+    _realtime = helper;
+    ref.onDispose(helper.dispose);
+
+    final supabase = ref.read(supabaseServiceProvider);
+    if (supabase.isConfigured &&
+        isUuid(_cohortId) &&
+        !_cohortId.startsWith('local_')) {
+      helper.attach(
+        supabase.client,
+        (client, onEvent) => client
+            .channel('public:expenses:cohort:$_cohortId')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'expenses',
+              filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq,
+                column: 'cohort_id',
+                value: _cohortId,
+              ),
+              callback: (_) => onEvent(),
+            ),
+      );
+
+      ref.listen<int>(
+        syncStatusProvider.select((s) => s.reconnectVersion),
+        (prev, next) {
+          if (prev != null && next > prev) {
+            helper.resubscribe();
+            loadExpenses();
+          }
+        },
+      );
+    }
+
     final cache = ref.watch(localCacheServiceProvider);
     final cached = cache.getCachedExpenses(_cohortId);
     return AsyncValue.data(cached.where((e) => !e.isDeleted).toList());
   }
 
   Future<void> loadExpenses() async {
+    if (!ref.mounted) return;
     if (!state.hasValue) {
       state = const AsyncValue.loading();
     }
@@ -53,8 +95,10 @@ class GroupExpensesNotifier
       final repo = ref.read(expenseRepositoryProvider);
       await repo.purgeExpiredDeletedExpenses(_cohortId);
       final expenses = await repo.fetchExpensesForCohort(_cohortId);
+      if (!ref.mounted) return;
       state = AsyncValue.data(expenses.where((e) => !e.isDeleted).toList());
     } catch (e, st) {
+      if (!ref.mounted) return;
       if (!state.hasValue) {
         state = AsyncValue.error(e, st);
       }
@@ -343,6 +387,7 @@ final activityFeedProvider = Provider<List<ActivityItem>>((ref) {
 class ExpenseCommentsNotifier
     extends Notifier<AsyncValue<List<TransactionComment>>> {
   late final String _expenseId;
+  DebouncedRealtimeHelper? _realtime;
 
   ExpenseCommentsNotifier(String expenseId) {
     _expenseId = expenseId;
@@ -350,18 +395,60 @@ class ExpenseCommentsNotifier
 
   @override
   AsyncValue<List<TransactionComment>> build() {
+    _realtime?.dispose();
+    final helper = DebouncedRealtimeHelper(onRefresh: loadComments);
+    _realtime = helper;
+    ref.onDispose(helper.dispose);
+
+    final supabase = ref.read(supabaseServiceProvider);
+    if (supabase.isConfigured && isUuid(_expenseId)) {
+      helper.attach(
+        supabase.client,
+        (client, onEvent) => client
+            .channel('public:comments:expense:$_expenseId')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'comments',
+              filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq,
+                column: 'expense_id',
+                value: _expenseId,
+              ),
+              callback: (_) => onEvent(),
+            ),
+      );
+
+      ref.listen<int>(
+        syncStatusProvider.select((s) => s.reconnectVersion),
+        (prev, next) {
+          if (prev != null && next > prev) {
+            helper.resubscribe();
+            loadComments();
+          }
+        },
+      );
+    }
+
     final cache = ref.watch(localCacheServiceProvider);
     return AsyncValue.data(cache.getCachedComments(_expenseId));
   }
 
   Future<void> loadComments() async {
-    state = const AsyncValue.loading();
+    if (!ref.mounted) return;
+    if (!state.hasValue) {
+      state = const AsyncValue.loading();
+    }
     try {
       final repo = ref.read(expenseRepositoryProvider);
       final comments = await repo.fetchCommentsForExpense(_expenseId);
+      if (!ref.mounted) return;
       state = AsyncValue.data(comments);
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      if (!ref.mounted) return;
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
     }
   }
 
@@ -380,7 +467,10 @@ class ExpenseCommentsNotifier
 
     final saved = await repo.addComment(newComment);
     final current = state.value ?? [];
-    state = AsyncValue.data([...current, saved]);
+    state = AsyncValue.data([
+      ...current.where((c) => c.id != saved.id && c.id != newComment.id),
+      saved,
+    ]);
     return saved;
   }
 }

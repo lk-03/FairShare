@@ -19,6 +19,8 @@ class PushNotificationService {
       FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
   static String? _cachedFcmToken;
+  static String? _pendingRoute;
+  static void Function(String route)? _onRouteCallback;
 
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'fairshare_high_importance',
@@ -28,8 +30,72 @@ class PushNotificationService {
     importance: Importance.max,
   );
 
+  /// Resolves the GoRouter deep-link route from an FCM message's `data` map.
+  @visibleForTesting
+  static String? resolveRouteFromData(Map<String, dynamic> data) {
+    final rawRoute = (data['route'] as String?)?.trim();
+    final cohortId = (data['cohort_id'] as String?)?.trim();
+    final expenseId = (data['expense_id'] as String?)?.trim();
+
+    if (cohortId != null && cohortId.isNotEmpty) {
+      if (expenseId != null && expenseId.isNotEmpty) {
+        if (rawRoute != null &&
+            rawRoute.startsWith('/') &&
+            rawRoute.contains('expenseId=')) {
+          return rawRoute;
+        }
+        return '/groups/$cohortId?expenseId=$expenseId';
+      }
+      if (rawRoute != null && rawRoute.startsWith('/')) {
+        return rawRoute;
+      }
+      return '/groups/$cohortId';
+    }
+
+    if (rawRoute != null && rawRoute.startsWith('/')) {
+      return rawRoute;
+    }
+    return data.isNotEmpty ? '/activity' : null;
+  }
+
+  /// Registers a listener for notification taps and delivers any buffered
+  /// cold-launch route immediately.
+  static void setRouteHandler(void Function(String route) handler) {
+    _onRouteCallback = handler;
+    final pending = _pendingRoute;
+    if (pending != null && pending.isNotEmpty) {
+      _pendingRoute = null;
+      handler(pending);
+    }
+  }
+
+  /// Clears any registered route handler (used on widget dispose / tests).
+  static void clearRouteHandler() {
+    _onRouteCallback = null;
+  }
+
+  /// Returns and clears any buffered cold-launch notification route.
+  static String? consumePendingRoute() {
+    final route = _pendingRoute;
+    _pendingRoute = null;
+    return route;
+  }
+
+  static void _dispatchRoute(String? route) {
+    if (route == null || route.isEmpty) return;
+    final callback = _onRouteCallback;
+    if (callback != null) {
+      callback(route);
+    } else {
+      _pendingRoute = route;
+    }
+  }
+
   /// Initializes Firebase Cloud Messaging and local heads-up notification display
   static Future<void> initialize({Function(String? route)? onSelectNotification}) async {
+    if (onSelectNotification != null) {
+      setRouteHandler((route) => onSelectNotification(route));
+    }
     if (_initialized) return;
 
     // Push notifications currently only supported on native mobile platforms (Android/iOS)
@@ -71,10 +137,7 @@ class PushNotificationService {
       await _localNotifications.initialize(
         settings: initializationSettings,
         onDidReceiveNotificationResponse: (response) {
-          final payload = response.payload;
-          if (payload != null && onSelectNotification != null) {
-            onSelectNotification(payload);
-          }
+          _dispatchRoute(response.payload);
         },
       );
 
@@ -82,6 +145,13 @@ class PushNotificationService {
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>()
           ?.createNotificationChannel(_channel);
+
+      // Check if launched from terminated state via a local notification tap
+      final launchDetails =
+          await _localNotifications.getNotificationAppLaunchDetails();
+      if (launchDetails?.didNotificationLaunchApp == true) {
+        _dispatchRoute(launchDetails?.notificationResponse?.payload);
+      }
 
       // 3. Foreground Notification Listener: Display Heads-up Banner
       FirebaseMessaging.onMessage.listen((RemoteMessage message) {
@@ -115,30 +185,20 @@ class PushNotificationService {
                 presentSound: true,
               ),
             ),
-            payload: message.data['route'] ?? message.data['cohort_id'],
+            payload: resolveRouteFromData(message.data),
           );
         }
       });
 
       // 4. Notification tap when app is opened from background
       FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-        final route = message.data['route'] ??
-            (message.data['cohort_id'] != null
-                ? '/groups/${message.data['cohort_id']}'
-                : '/activity');
-        if (onSelectNotification != null) {
-          onSelectNotification(route);
-        }
+        _dispatchRoute(resolveRouteFromData(message.data));
       });
 
-      // 5. Check if launched from terminated state via notification
+      // 5. Check if launched from terminated state via FCM notification
       final initialMessage = await messaging.getInitialMessage();
-      if (initialMessage != null && onSelectNotification != null) {
-        final route = initialMessage.data['route'] ??
-            (initialMessage.data['cohort_id'] != null
-                ? '/groups/${initialMessage.data['cohort_id']}'
-                : '/activity');
-        onSelectNotification(route);
+      if (initialMessage != null) {
+        _dispatchRoute(resolveRouteFromData(initialMessage.data));
       }
     } catch (e) {
       // In test environments or when Firebase config is absent, proceed gracefully

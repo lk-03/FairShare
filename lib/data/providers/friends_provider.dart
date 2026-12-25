@@ -1,8 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/models/expense.dart';
 import '../../core/models/friend.dart';
 import '../../core/models/friend_balance.dart';
+import '../../core/utils/debounced_realtime_helper.dart';
 import '../repositories/friend_repository.dart';
+import '../services/supabase_service.dart';
 import 'auth_provider.dart';
 import 'expenses_provider.dart';
 import 'sync_status_provider.dart';
@@ -24,15 +27,65 @@ final friendRepositoryProvider = Provider<FriendRepository>((ref) {
 });
 
 class FriendsNotifier extends AsyncNotifier<List<Friend>> {
+  DebouncedRealtimeHelper? _realtime;
+
   @override
   Future<List<Friend>> build() async {
+    _realtime?.dispose();
+    final helper = DebouncedRealtimeHelper(onRefresh: refresh);
+    _realtime = helper;
+    ref.onDispose(helper.dispose);
+
     final user = ref.watch(currentUserProvider);
     final repo = ref.watch(friendRepositoryProvider);
+    final supabase = ref.read(supabaseServiceProvider);
     final uid = user?.id ?? '';
+
+    if (supabase.isConfigured && isUuid(uid)) {
+      helper.attach(
+        supabase.client,
+        (client, onEvent) => client
+            .channel('public:friendships:user:$uid')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'friendships',
+              filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq,
+                column: 'user_id_1',
+                value: uid,
+              ),
+              callback: (_) => onEvent(),
+            )
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'friendships',
+              filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq,
+                column: 'user_id_2',
+                value: uid,
+              ),
+              callback: (_) => onEvent(),
+            ),
+      );
+
+      ref.listen<int>(
+        syncStatusProvider.select((s) => s.reconnectVersion),
+        (prev, next) {
+          if (prev != null && next > prev) {
+            helper.resubscribe();
+            refresh();
+          }
+        },
+      );
+    }
+
     return repo.fetchFriends(uid);
   }
 
   Future<void> refresh() async {
+    if (!ref.mounted) return;
     if (!state.hasValue) {
       state = const AsyncValue.loading();
     }
@@ -40,8 +93,10 @@ class FriendsNotifier extends AsyncNotifier<List<Friend>> {
       final user = ref.read(currentUserProvider);
       final repo = ref.read(friendRepositoryProvider);
       final friends = await repo.fetchFriends(user?.id ?? '');
+      if (!ref.mounted) return;
       state = AsyncValue.data(friends);
     } catch (e, st) {
+      if (!ref.mounted) return;
       if (!state.hasValue) {
         state = AsyncValue.error(e, st);
       }
@@ -167,6 +222,7 @@ final isFriendProvider = Provider.family<bool, String>((ref, targetUserId) {
 
 class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
   late final String _friendshipId;
+  DebouncedRealtimeHelper? _realtime;
 
   FriendExpensesNotifier(String friendshipId) {
     _friendshipId = friendshipId;
@@ -174,20 +230,60 @@ class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
 
   @override
   AsyncValue<List<Expense>> build() {
+    _realtime?.dispose();
+    final helper = DebouncedRealtimeHelper(onRefresh: loadExpenses);
+    _realtime = helper;
+    ref.onDispose(helper.dispose);
+
+    final supabase = ref.read(supabaseServiceProvider);
+    if (supabase.isConfigured &&
+        isUuid(_friendshipId) &&
+        !_friendshipId.startsWith('local_')) {
+      helper.attach(
+        supabase.client,
+        (client, onEvent) => client
+            .channel('public:expenses:friendship:$_friendshipId')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'expenses',
+              filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq,
+                column: 'friendship_id',
+                value: _friendshipId,
+              ),
+              callback: (_) => onEvent(),
+            ),
+      );
+
+      ref.listen<int>(
+        syncStatusProvider.select((s) => s.reconnectVersion),
+        (prev, next) {
+          if (prev != null && next > prev) {
+            helper.resubscribe();
+            loadExpenses();
+          }
+        },
+      );
+    }
+
     final cache = ref.watch(localCacheServiceProvider);
     final cached = cache.getCachedFriendExpenses(_friendshipId);
     return AsyncValue.data(cached.where((e) => !e.isDeleted).toList());
   }
 
   Future<void> loadExpenses() async {
+    if (!ref.mounted) return;
     if (!state.hasValue) {
       state = const AsyncValue.loading();
     }
     try {
       final repo = ref.read(expenseRepositoryProvider);
       final expenses = await repo.fetchExpensesForFriend(_friendshipId);
+      if (!ref.mounted) return;
       state = AsyncValue.data(expenses.where((e) => !e.isDeleted).toList());
     } catch (e, st) {
+      if (!ref.mounted) return;
       if (!state.hasValue) {
         state = AsyncValue.error(e, st);
       }

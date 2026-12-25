@@ -7,6 +7,7 @@ class SyncStatus {
   final bool isSyncing;
   final DateTime? lastSyncedAt;
   final String? message;
+  final int reconnectVersion;
 
   const SyncStatus({
     this.isOffline = false,
@@ -14,6 +15,7 @@ class SyncStatus {
     this.isSyncing = false,
     this.lastSyncedAt,
     this.message,
+    this.reconnectVersion = 0,
   });
 
   bool get showOfflineBanner => isOffline && !isDismissed;
@@ -25,6 +27,7 @@ class SyncStatus {
     DateTime? lastSyncedAt,
     String? message,
     bool clearMessage = false,
+    int? reconnectVersion,
   }) {
     return SyncStatus(
       isOffline: isOffline ?? this.isOffline,
@@ -32,6 +35,7 @@ class SyncStatus {
       isSyncing: isSyncing ?? this.isSyncing,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
       message: clearMessage ? null : (message ?? this.message),
+      reconnectVersion: reconnectVersion ?? this.reconnectVersion,
     );
   }
 }
@@ -48,12 +52,21 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
   }
 
   void markOnline() {
+    final wasOffline = state.isOffline;
     state = state.copyWith(
       isOffline: false,
       isDismissed: false,
       isSyncing: false,
       lastSyncedAt: DateTime.now(),
       clearMessage: true,
+      reconnectVersion:
+          wasOffline ? state.reconnectVersion + 1 : state.reconnectVersion,
+    );
+  }
+
+  void triggerReconnectResync() {
+    state = state.copyWith(
+      reconnectVersion: state.reconnectVersion + 1,
     );
   }
 
@@ -77,3 +90,17 @@ class SyncStatusNotifier extends Notifier<SyncStatus> {
 final syncStatusProvider = NotifierProvider<SyncStatusNotifier, SyncStatus>(() {
   return SyncStatusNotifier();
 });
+
+class PendingNotificationRouteNotifier extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void setRoute(String? route) => state = route;
+
+  void clear() => state = null;
+}
+
+final pendingNotificationRouteProvider =
+    NotifierProvider<PendingNotificationRouteNotifier, String?>(
+  PendingNotificationRouteNotifier.new,
+);

@@ -117,10 +117,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: 'group-detail',
         builder: (context, state) {
           final id = state.pathParameters['id'] ?? '';
+          final expenseId = state.uri.queryParameters['expenseId'];
           return Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 1100),
-              child: GroupDetailScreen(groupId: id),
+              child: GroupDetailScreen(
+                groupId: id,
+                initialExpenseId: expenseId,
+              ),
             ),
           );
         },

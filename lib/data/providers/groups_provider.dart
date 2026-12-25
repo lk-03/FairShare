@@ -1,10 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/models/group.dart';
 import '../../core/models/group_member.dart';
 import '../../core/models/comment.dart';
 import '../../core/models/friend.dart';
 import '../../core/models/profile.dart';
+import '../../core/utils/debounced_realtime_helper.dart';
 import '../repositories/group_repository.dart';
+import '../services/supabase_service.dart';
 import 'auth_provider.dart';
 import 'expenses_provider.dart';
 import 'sync_status_provider.dart';
@@ -29,14 +32,75 @@ final groupRepositoryProvider = Provider<GroupRepository>((ref) {
 });
 
 class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
+  DebouncedRealtimeHelper? _realtime;
+
+  void _setupRealtimeForUser(String? userId) {
+    final helper = _realtime;
+    if (helper == null) return;
+    final supabase = ref.read(supabaseServiceProvider);
+    if (!supabase.isConfigured || !isUuid(userId)) {
+      helper.detach();
+      return;
+    }
+
+    helper.attach(
+      supabase.client,
+      (client, onEvent) => client
+          .channel('public:groups:user:$userId')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'group_members',
+            callback: (_) => onEvent(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'cohorts',
+            callback: (payload) {
+              final changedId =
+                  (payload.newRecord['id'] ?? payload.oldRecord['id']) as String?;
+              final knownIds =
+                  (state.value ?? const <Group>[]).map((g) => g.id).toSet();
+              if (changedId == null || knownIds.contains(changedId)) {
+                onEvent();
+              }
+            },
+          ),
+    );
+  }
+
   @override
   AsyncValue<List<Group>> build() {
+    _realtime?.dispose();
+    final helper = DebouncedRealtimeHelper(onRefresh: loadUserGroups);
+    _realtime = helper;
+    ref.onDispose(helper.dispose);
+
+    _setupRealtimeForUser(ref.read(currentUserProvider)?.id);
+    ref.listen<UserProfile?>(currentUserProvider, (prev, next) {
+      if (prev?.id != next?.id) {
+        _setupRealtimeForUser(next?.id);
+      }
+    });
+
+    ref.listen<int>(
+      syncStatusProvider.select((s) => s.reconnectVersion),
+      (prev, next) {
+        if (prev != null && next > prev) {
+          helper.resubscribe();
+          loadUserGroups();
+        }
+      },
+    );
+
     final cache = ref.watch(localCacheServiceProvider);
     final cached = cache.getCachedGroups();
     return AsyncValue.data(cached);
   }
 
   Future<void> loadUserGroups() async {
+    if (!ref.mounted) return;
     final currentUser = ref.read(currentUserProvider);
     if (currentUser == null) {
       final cache = ref.read(localCacheServiceProvider);
@@ -50,11 +114,13 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
     try {
       final repo = ref.read(groupRepositoryProvider);
       final result = await repo.fetchUserCohorts(currentUser.id);
+      if (!ref.mounted) return;
       state = AsyncValue.data(result.cohorts);
 
       // Auto-purge any groups in trash > 15 days
       await repo.purgeExpiredDeletedCohorts(result.cohorts);
     } catch (e, st) {
+      if (!ref.mounted) return;
       if (!state.hasValue) {
         state = AsyncValue.error(e, st);
       }

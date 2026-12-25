@@ -1248,7 +1248,7 @@ class ExpenseRepository {
   // --- Comments ---
 
   Future<List<TransactionComment>> fetchCommentsForExpense(String expenseId) async {
-    if (!supabaseService.isConfigured || !isUuid(expenseId)) {
+    if (!_isCloudConfigured || !isUuid(expenseId)) {
       return cacheService.getCachedComments(expenseId);
     }
 
@@ -1264,8 +1264,16 @@ class ExpenseRepository {
           .toList();
 
       await cacheService.saveComments(expenseId, comments);
+      onSyncStatus?.call(isOffline: false);
       return comments;
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] fetchCommentsForExpense error: $e\n$st');
+      onSyncStatus?.call(
+        isOffline: true,
+        message: _isNetworkFailure(e)
+            ? 'No internet connection — showing cached comments.'
+            : 'Unable to reach server — showing cached comments.',
+      );
       return cacheService.getCachedComments(expenseId);
     }
   }
@@ -1280,14 +1288,20 @@ class ExpenseRepository {
     }
 
     final effectiveComment = comment.copyWith(userId: userId, profile: profile);
+    final isCloudComment = _isCloudConfigured &&
+        ((comment.expenseId != null && isUuid(comment.expenseId!)) ||
+            (comment.expenseId == null &&
+                comment.cohortId != null &&
+                isUuid(comment.cohortId!)));
 
-    if (comment.expenseId != null) {
-      final cached = cacheService.getCachedComments(comment.expenseId!);
-      await cacheService.saveComments(comment.expenseId!, [...cached, effectiveComment]);
-    }
-
-    if (!supabaseService.isConfigured ||
-        (comment.expenseId != null && !isUuid(comment.expenseId!))) {
+    if (!isCloudComment) {
+      if (comment.expenseId != null) {
+        final cached = cacheService.getCachedComments(comment.expenseId!);
+        await cacheService.saveComments(
+          comment.expenseId!,
+          [...cached.where((c) => c.id != effectiveComment.id), effectiveComment],
+        );
+      }
       return effectiveComment;
     }
 
@@ -1310,13 +1324,21 @@ class ExpenseRepository {
 
       if (comment.expenseId != null) {
         final cached = cacheService.getCachedComments(comment.expenseId!);
-        final updated = cached.where((c) => c.id != comment.id).toList();
+        final updated = cached
+            .where((c) => c.id != comment.id && c.id != saved.id)
+            .toList();
         await cacheService.saveComments(comment.expenseId!, [...updated, saved]);
       }
 
+      onSyncStatus?.call(isOffline: false);
       return saved;
-    } catch (_) {
-      return effectiveComment;
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] addComment error: $e\n$st');
+      final mapped = _mapWriteException(e, action: 'post comment on');
+      if (mapped.isOffline) {
+        onSyncStatus?.call(isOffline: true, message: mapped.message);
+      }
+      throw mapped;
     }
   }
 
