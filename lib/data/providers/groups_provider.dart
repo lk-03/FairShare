@@ -81,6 +81,7 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
     ref.listen<UserProfile?>(currentUserProvider, (prev, next) {
       if (prev?.id != next?.id) {
         _setupRealtimeForUser(next?.id);
+        Future.microtask(loadUserGroups);
       }
     });
 

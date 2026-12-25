@@ -63,14 +63,20 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         return null;
       }
 
-      // User has completed onboarding: redirect away from auth routes unless tour mode
-      if (isAuthRoute && !isTour) {
+      // User has completed onboarding: redirect root '/' or auth routes (unless tour mode) to /home
+      if (location == '/' || (isAuthRoute && !isTour)) {
         return '/home';
       }
 
       return null;
     },
     routes: [
+      GoRoute(
+        path: '/',
+        redirect: (_, _) => ref.read(onboardingProvider).hasCompletedOnboarding
+            ? '/home'
+            : '/welcome',
+      ),
       GoRoute(
         path: '/welcome',
         name: 'welcome',

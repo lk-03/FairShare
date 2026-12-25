@@ -97,6 +97,15 @@ class CurrentUserNotifier extends Notifier<UserProfile?> {
     }
   }
 
+  Future<void> _syncAndCompleteAuth(User authUser) async {
+    final authRepo = ref.read(authRepositoryProvider);
+    final synced = await authRepo.syncProfileFromAuthUser(authUser);
+    state = synced;
+    _subscribeToProfileChanges(synced.id);
+    PushNotificationService.syncDeviceToken(synced.id);
+    await ref.read(onboardingProvider.notifier).completeOnboarding();
+  }
+
   @override
   UserProfile? build() {
     ref.onDispose(() {
@@ -111,11 +120,7 @@ class CurrentUserNotifier extends Notifier<UserProfile?> {
       if (authUser != null && state == null) {
         Future.microtask(() async {
           try {
-            final synced = await authRepo.syncProfileFromAuthUser(authUser);
-            await ref.read(onboardingProvider.notifier).completeOnboarding();
-            state = synced;
-            _subscribeToProfileChanges(synced.id);
-            PushNotificationService.syncDeviceToken(synced.id);
+            await _syncAndCompleteAuth(authUser);
           } catch (_) {}
         });
       } else if (next.value?.event == AuthChangeEvent.signedOut) {
@@ -142,11 +147,7 @@ class CurrentUserNotifier extends Notifier<UserProfile?> {
     if (currentAuth != null) {
       Future.microtask(() async {
         try {
-          final synced = await authRepo.syncProfileFromAuthUser(currentAuth);
-          await ref.read(onboardingProvider.notifier).completeOnboarding();
-          state = synced;
-          _subscribeToProfileChanges(synced.id);
-          PushNotificationService.syncDeviceToken(synced.id);
+          await _syncAndCompleteAuth(currentAuth);
         } catch (_) {}
       });
     }
@@ -155,6 +156,15 @@ class CurrentUserNotifier extends Notifier<UserProfile?> {
   }
 
   Future<void> refresh() async {
+    final supabase = ref.read(supabaseServiceProvider);
+    final authRepo = ref.read(authRepositoryProvider);
+    if (!supabase.isConfigured && state != null) {
+      return;
+    }
+    if (supabase.isConfigured && authRepo.currentAuthUser == null && state == null) {
+      return;
+    }
+
     final profileRepo = ref.read(profileRepositoryProvider);
     final user = await profileRepo.getCurrentProfile();
     state = user;

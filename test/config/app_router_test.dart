@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -64,5 +65,34 @@ void main() {
 
     router.go('/profile');
     expect(router.routeInformationProvider.value.uri.path, '/profile');
+  });
+
+  testWidgets('Router handles root / OAuth callback cleanly before and after onboarding',
+      (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final router = container.read(appRouterProvider);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    router.go('/?code=oauth_sample_code');
+    await tester.pumpAndSettle();
+    expect(router.routeInformationProvider.value.uri.path, '/welcome');
+
+    await container.read(onboardingProvider.notifier).completeOnboarding();
+    router.go('/?code=oauth_sample_code');
+    await tester.pumpAndSettle();
+    expect(router.routeInformationProvider.value.uri.path, '/home');
   });
 }

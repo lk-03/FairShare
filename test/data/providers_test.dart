@@ -13,6 +13,7 @@ import 'package:fairshare/data/providers/groups_provider.dart';
 import 'package:fairshare/data/providers/needs_provider.dart';
 import 'package:fairshare/data/providers/sync_status_provider.dart';
 import 'package:fairshare/data/repositories/expense_repository.dart';
+import 'package:fairshare/data/repositories/group_repository.dart';
 import 'package:fairshare/data/repositories/profile_repository.dart';
 import 'package:fairshare/data/services/supabase_service.dart';
 
@@ -301,5 +302,79 @@ void main() {
       notifier.triggerReconnectResync();
       expect(container.read(syncStatusProvider).reconnectVersion, 2);
     });
+
+    test('GroupsNotifier automatically reloads when currentUserProvider signs in',
+        () async {
+      final cache = LocalCacheService(prefs);
+      final cloudGroup = Group(
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'Web OAuth Group',
+        createdBy: 'u_oauth',
+        inviteCode: 'WEBOAU',
+        createdAt: DateTime(2026, 12, 20),
+        updatedAt: DateTime(2026, 12, 20),
+      );
+
+      bool fetchedForSignedInUser = false;
+      final testContainer = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          groupRepositoryProvider.overrideWith((ref) {
+            final supa = SupabaseService();
+            return _FakeGroupRepository(
+              supabaseService: supa,
+              profileRepository: ProfileRepository(
+                supabaseService: supa,
+                cacheService: cache,
+              ),
+              cacheService: cache,
+              onFetchUserCohorts: (uid) async {
+                fetchedForSignedInUser = true;
+                expect(uid, 'u_oauth');
+                return (
+                  cohorts: [cloudGroup],
+                  members: <String, List<GroupMember>>{},
+                );
+              },
+            );
+          }),
+        ],
+      );
+      addTearDown(testContainer.dispose);
+
+      // Initially signed out -> no groups
+      expect(testContainer.read(groupsProvider).value, isEmpty);
+
+      // Simulate OAuth login setting currentUserProvider
+      await testContainer.read(currentUserProvider.notifier).setUser(
+            UserProfile(
+              id: 'u_oauth',
+              fullName: 'OAuth User',
+              createdAt: DateTime(2026, 12, 20),
+            ),
+          );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(fetchedForSignedInUser, isTrue);
+      final loadedGroups = testContainer.read(groupsProvider).value ?? [];
+      expect(loadedGroups.length, 1);
+      expect(loadedGroups.first.name, 'Web OAuth Group');
+    });
   });
+}
+
+class _FakeGroupRepository extends GroupRepository {
+  final Future<({List<Group> cohorts, Map<String, List<GroupMember>> members})>
+      Function(String userId) onFetchUserCohorts;
+
+  _FakeGroupRepository({
+    required super.supabaseService,
+    required super.profileRepository,
+    required super.cacheService,
+    required this.onFetchUserCohorts,
+  });
+
+  @override
+  Future<({List<Group> cohorts, Map<String, List<GroupMember>> members})>
+      fetchUserCohorts(String userId) => onFetchUserCohorts(userId);
 }

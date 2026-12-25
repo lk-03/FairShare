@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/expense.dart';
 import '../../../../core/models/group.dart';
+import '../../../../core/models/profile.dart';
 import '../../../../core/widgets/offline_sync_banner.dart';
 import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/expenses_provider.dart';
@@ -36,8 +37,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _loadInitialData() async {
-    ref.read(currentUserProvider.notifier).refresh().ignore();
+    try {
+      await ref.read(currentUserProvider.notifier).refresh();
+    } catch (_) {}
+    if (!mounted) return;
+
     await ref.read(groupsProvider.notifier).loadUserGroups();
+    if (!mounted) return;
 
     final groups = ref.read(groupsProvider).value ?? [];
     final activeGroups = groups.where((g) => !g.isDeleted).toList();
@@ -142,6 +148,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<UserProfile?>(currentUserProvider, (prev, next) {
+      if (prev?.id != next?.id && next != null && mounted) {
+        _loadInitialData();
+      }
+    });
+
     final colors = context.colors;
     final isDesktop = MediaQuery.of(context).size.width > 800;
 
