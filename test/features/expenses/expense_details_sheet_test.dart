@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fairshare/config/theme/app_theme.dart';
 import 'package:fairshare/core/models/comment.dart';
 import 'package:fairshare/core/models/expense.dart';
+import 'package:fairshare/core/models/expense_shortcut.dart';
 import 'package:fairshare/core/models/group.dart';
 import 'package:fairshare/core/models/group_member.dart';
 import 'package:fairshare/core/models/profile.dart';
@@ -292,6 +293,147 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('ExpenseDetailsSheet renders shadow participants as (former) and saves recurring shortcut',
+      (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+    final mockShortcuts = _MockExpenseShortcuts('cohort_test_1', []);
+    final shadowExpense = Expense(
+      id: 'exp_shadow_1',
+      cohortId: 'cohort_test_1',
+      title: 'Airport Cab',
+      category: 'transport',
+      totalAmount: 500,
+      paidByUserId: 'shadow_keith james',
+      payers: const [ExpensePayer(userId: 'shadow_keith james', amount: 500)],
+      splitType: SplitType.equal,
+      splits: const [
+        ExpenseSplit(userId: 'user_1', amount: 250),
+        ExpenseSplit(userId: 'shadow_keith james', amount: 250),
+      ],
+      createdAt: DateTime(2026, 1, 2),
+      updatedAt: DateTime(2026, 1, 2),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1')
+              .overrideWith(() => _MockExpenses('cohort_test_1', [shadowExpense])),
+          expenseCommentsProvider('exp_shadow_1')
+              .overrideWith(() => _MockExpenseComments('exp_shadow_1', [])),
+          expenseShortcutsProvider('cohort_test_1')
+              .overrideWith(() => mockShortcuts),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: Scaffold(
+            body: ExpenseDetailsSheet(
+              cohortId: 'cohort_test_1',
+              expense: shadowExpense,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Both payer summary and split breakdown show named "(former)" label
+    expect(find.textContaining('keith james (former)'), findsWidgets);
+
+    // Save as recurring shortcut via header bolt icon
+    await tester.tap(find.byTooltip('Save as Shortcut'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Save as Shortcut'), findsOneWidget);
+    await tester.tap(find.text('Weekly'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(mockShortcuts.addedShortcuts.length, 1);
+    expect(mockShortcuts.addedShortcuts.single.title, 'Airport Cab');
+    expect(mockShortcuts.addedShortcuts.single.recurrenceCadence, 'weekly');
+    expect(mockShortcuts.addedShortcuts.single.nextDueAt, isNotNull);
+  });
+
+  testWidgets('ExpenseDetailsSheet displays Added by creator and chronological edit audit comments',
+      (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    final trackedExpense = testExpense.copyWith(
+      createdByUserId: 'user_sam',
+      createdByName: 'Sam Altman',
+    );
+
+    final outOfOrderComments = [
+      TransactionComment(
+        id: 'comm_later',
+        expenseId: 'exp_test_1',
+        userId: 'user_1',
+        content: 'Looks good now!',
+        createdAt: DateTime(2026, 1, 2, 12, 0),
+      ),
+      TransactionComment(
+        id: 'comm_audit',
+        expenseId: 'exp_test_1',
+        userId: 'user_sam',
+        content: '[FS_AUDIT] Edited: amount ₹1,000.00 → ₹1,200.00',
+        createdAt: DateTime(2026, 1, 2, 11, 0),
+      ),
+      TransactionComment(
+        id: 'comm_first',
+        expenseId: 'exp_test_1',
+        userId: 'user_1',
+        content: 'Initial bill was 1000',
+        createdAt: DateTime(2026, 1, 2, 10, 0),
+      ),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1')
+              .overrideWith(() => _MockExpenses('cohort_test_1', [trackedExpense])),
+          expenseCommentsProvider('exp_test_1')
+              .overrideWith(() => _MockExpenseComments('exp_test_1', outOfOrderComments)),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: Scaffold(
+            body: ExpenseDetailsSheet(
+              cohortId: 'cohort_test_1',
+              expense: trackedExpense,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(find.text('Added by Sam Altman'), findsOneWidget);
+    expect(find.text('Sam Altman edited'), findsOneWidget);
+    expect(find.text('amount ₹1,000.00 → ₹1,200.00'), findsOneWidget);
+
+    // Verify chronological vertical ordering: first comment < audit entry < later reply
+    final firstY = tester.getTopLeft(find.text('Initial bill was 1000', findRichText: true)).dy;
+    final auditY = tester.getTopLeft(find.text('Sam Altman edited')).dy;
+    final laterY = tester.getTopLeft(find.text('Looks good now!', findRichText: true)).dy;
+    expect(firstY, lessThan(auditY));
+    expect(auditY, lessThan(laterY));
+  });
 }
 
 class _MockCurrentUser extends CurrentUserNotifier {
@@ -337,5 +479,25 @@ class _MockExpenseComments extends ExpenseCommentsNotifier {
   Future<void> loadComments() async {
     loadCalled = true;
     state = AsyncValue.data(_loadedComments);
+  }
+}
+
+class _MockExpenseShortcuts extends ExpenseShortcutsNotifier {
+  final List<ExpenseShortcut> _initial;
+  final List<ExpenseShortcut> addedShortcuts = [];
+
+  _MockExpenseShortcuts(super.cohortId, this._initial);
+
+  @override
+  AsyncValue<List<ExpenseShortcut>> build() => AsyncValue.data(_initial);
+
+  @override
+  Future<void> loadShortcuts() async {}
+
+  @override
+  Future<ExpenseShortcut> addShortcut(ExpenseShortcut shortcut) async {
+    addedShortcuts.add(shortcut);
+    state = AsyncValue.data([..._initial, ...addedShortcuts]);
+    return shortcut;
   }
 }

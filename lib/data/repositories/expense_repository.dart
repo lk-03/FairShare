@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/models/expense.dart';
-import '../../core/models/split.dart';
 import '../../core/models/comment.dart';
 import '../../core/models/expense_shortcut.dart';
 import '../../core/models/profile.dart';
@@ -22,6 +21,20 @@ class ExpenseSyncException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Top-level isolate entrypoint for parsing large paginated expense batches off the UI thread.
+List<Expense> _parseExpenseBatchInIsolate(Map<String, dynamic> payload) {
+  final rows = payload['rows'] as List<Map<String, dynamic>>;
+  final splitsByExpense =
+      payload['splitsByExpense'] as Map<String, List<Map<String, dynamic>>>;
+  return rows.map((raw) {
+    final id = raw['id'] as String;
+    return Expense.fromJson({
+      ...raw,
+      'splits': splitsByExpense[id] ?? const <Map<String, dynamic>>[],
+    });
+  }).toList();
 }
 
 typedef AtomicExpenseRpcExecutor = Future<Map<String, dynamic>> Function(
@@ -267,7 +280,7 @@ class ExpenseRepository {
         .whereType<String>()
         .toList();
 
-    final Map<String, List<ExpenseSplit>> splitsByExpense = {};
+    final Map<String, List<Map<String, dynamic>>> splitsJsonByExpense = {};
     final Set<String> seenSplitKeys = {};
 
     for (int i = 0; i < expenseIds.length; i += splitExpenseIdChunkSize) {
@@ -287,12 +300,12 @@ class ExpenseRepository {
           final dedupeKey = (raw['id'] as String?) ?? '$expId:$userId';
           if (!seenSplitKeys.add(dedupeKey)) continue;
 
-          final split = ExpenseSplit(
-            userId: userId,
-            amount: (raw['amount'] as num?)?.toDouble() ?? 0.0,
-            percentage: (raw['percentage'] as num?)?.toDouble(),
-          );
-          splitsByExpense.putIfAbsent(expId, () => []).add(split);
+          splitsJsonByExpense.putIfAbsent(expId, () => []).add({
+            'user_id': userId,
+            'amount': (raw['amount'] as num?)?.toDouble() ?? 0.0,
+            if (raw['percentage'] != null)
+              'percentage': (raw['percentage'] as num).toDouble(),
+          });
         }
 
         if (splitPage.length < splitPageSize) break;
@@ -300,14 +313,14 @@ class ExpenseRepository {
       }
     }
 
-    return rows.map((raw) {
-      final id = raw['id'] as String;
-      final splits = splitsByExpense[id] ?? [];
-      return Expense.fromJson({
-        ...raw,
-        'splits': splits.map((s) => s.toJson()).toList(),
-      });
-    }).toList();
+    final batchPayload = {
+      'rows': rows,
+      'splitsByExpense': splitsJsonByExpense,
+    };
+    if (rows.length >= 40) {
+      return compute(_parseExpenseBatchInIsolate, batchPayload);
+    }
+    return _parseExpenseBatchInIsolate(batchPayload);
   }
 
   /// Fetches all expenses and their associated splits for a specific cohort
@@ -421,10 +434,18 @@ class ExpenseRepository {
               is1on1: is1on1,
             );
 
+      final effectiveWithCreator =
+          (effectiveExpense.createdByUserId != null &&
+                  effectiveExpense.createdByUserId!.isNotEmpty)
+              ? effectiveExpense
+              : effectiveExpense.copyWith(
+                  createdByUserId: resolved.currentUserId,
+                );
+
       final built = buildBatchExpensePayload(
-        exp: effectiveExpense,
-        cohortId: is1on1 ? '' : effectiveExpense.cohortId,
-        friendshipId: is1on1 ? effectiveExpense.friendshipId : null,
+        exp: effectiveWithCreator,
+        cohortId: is1on1 ? '' : effectiveWithCreator.cohortId,
+        friendshipId: is1on1 ? effectiveWithCreator.friendshipId : null,
         proxyUserId: resolved.currentUserId,
         validMemberUserIds: resolved.validMemberUserIds,
         preserveSplitType: true,
@@ -889,6 +910,18 @@ class ExpenseRepository {
           appendNoteTag(notesPayload, '[FS_SPLIT_META: $metaJson]');
     }
 
+    if ((exp.createdByUserId != null && exp.createdByUserId!.isNotEmpty) ||
+        (exp.createdByName != null && exp.createdByName!.isNotEmpty)) {
+      final creatorPayload = jsonEncode({
+        if (exp.createdByUserId != null && exp.createdByUserId!.isNotEmpty)
+          'id': exp.createdByUserId,
+        if (exp.createdByName != null && exp.createdByName!.isNotEmpty)
+          'name': exp.createdByName,
+      });
+      notesPayload =
+          appendNoteTag(notesPayload, '[FS_CREATED_BY: $creatorPayload]');
+    }
+
     final is1on1 = friendshipId != null && friendshipId.isNotEmpty;
     final expenseRow = <String, dynamic>{
       'id': expId,
@@ -1345,7 +1378,7 @@ class ExpenseRepository {
   // --- Shortcuts ---
 
   Future<List<ExpenseShortcut>> fetchShortcuts(String cohortId) async {
-    if (!supabaseService.isConfigured || !isUuid(cohortId)) {
+    if (!_isCloudTarget(cohortId)) {
       return cacheService.getCachedShortcuts(cohortId);
     }
 
@@ -1369,40 +1402,109 @@ class ExpenseRepository {
 
   Future<ExpenseShortcut> createShortcut(ExpenseShortcut shortcut) async {
     final currentShortcuts = cacheService.getCachedShortcuts(shortcut.cohortId);
-    await cacheService.saveShortcuts(shortcut.cohortId, [...currentShortcuts, shortcut]);
 
-    if (!supabaseService.isConfigured || !isUuid(shortcut.cohortId)) {
+    if (!_isCloudTarget(shortcut.cohortId)) {
+      await cacheService.saveShortcuts(
+        shortcut.cohortId,
+        [...currentShortcuts.where((s) => s.id != shortcut.id), shortcut],
+      );
       return shortcut;
     }
 
     try {
+      final payload = Map<String, dynamic>.from(shortcut.toJson());
+      if (!isUuid(shortcut.id)) {
+        payload.remove('id');
+      }
+      if (!isUuid(shortcut.paidByUserId)) {
+        payload['paid_by_user_id'] = null;
+      }
+
       final row = await supabaseService.client
           .from('expense_shortcuts')
-          .insert(shortcut.toJson())
+          .insert(payload)
           .select()
           .single();
 
       final saved = ExpenseShortcut.fromJson(row);
-      final updated = currentShortcuts.where((s) => s.id != shortcut.id).toList();
+      final updated = currentShortcuts
+          .where((s) => s.id != shortcut.id && s.id != saved.id)
+          .toList();
       await cacheService.saveShortcuts(shortcut.cohortId, [...updated, saved]);
+      onSyncStatus?.call(isOffline: false);
       return saved;
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] createShortcut error: $e\n$st');
+      throw _mapWriteException(e, action: 'save shortcut');
+    }
+  }
+
+  Future<ExpenseShortcut> updateShortcut(ExpenseShortcut shortcut) async {
+    final currentShortcuts = cacheService.getCachedShortcuts(shortcut.cohortId);
+    final updatedCache = currentShortcuts
+        .map((s) => s.id == shortcut.id ? shortcut : s)
+        .toList();
+
+    if (!_isCloudTarget(
+      shortcut.cohortId,
+      expenseId: shortcut.id,
+      requireExpenseUuid: true,
+    )) {
+      await cacheService.saveShortcuts(shortcut.cohortId, updatedCache);
       return shortcut;
+    }
+
+    try {
+      final payload = Map<String, dynamic>.from(shortcut.toJson());
+      payload.remove('id');
+      payload.remove('cohort_id');
+      payload.remove('created_at');
+      if (!isUuid(shortcut.paidByUserId)) {
+        payload['paid_by_user_id'] = null;
+      }
+
+      final row = await supabaseService.client
+          .from('expense_shortcuts')
+          .update(payload)
+          .eq('id', shortcut.id)
+          .select()
+          .single();
+
+      final saved = ExpenseShortcut.fromJson(row);
+      final synced =
+          updatedCache.map((s) => s.id == saved.id ? saved : s).toList();
+      await cacheService.saveShortcuts(shortcut.cohortId, synced);
+      onSyncStatus?.call(isOffline: false);
+      return saved;
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] updateShortcut error: $e\n$st');
+      throw _mapWriteException(e, action: 'update shortcut');
     }
   }
 
   Future<void> deleteShortcut(String shortcutId, String cohortId) async {
     final currentShortcuts = cacheService.getCachedShortcuts(cohortId);
     final updated = currentShortcuts.where((s) => s.id != shortcutId).toList();
-    await cacheService.saveShortcuts(cohortId, updated);
 
-    if (!supabaseService.isConfigured || !isUuid(shortcutId)) return;
+    if (!_isCloudTarget(
+      cohortId,
+      expenseId: shortcutId,
+      requireExpenseUuid: true,
+    )) {
+      await cacheService.saveShortcuts(cohortId, updated);
+      return;
+    }
 
     try {
       await supabaseService.client
           .from('expense_shortcuts')
           .delete()
           .eq('id', shortcutId);
-    } catch (_) {}
+      await cacheService.saveShortcuts(cohortId, updated);
+      onSyncStatus?.call(isOffline: false);
+    } catch (e, st) {
+      debugPrint('[ExpenseRepository] deleteShortcut error: $e\n$st');
+      throw _mapWriteException(e, action: 'delete shortcut');
+    }
   }
 }

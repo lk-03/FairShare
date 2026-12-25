@@ -531,6 +531,16 @@ void main() {
     // Summary row must be excluded (5 expenses, NOT 6)
     expect(find.text('Import History into Goa Trip 2026 (5 Expenses)'), findsOneWidget);
 
+    // Step 1 expandable spot-check preview shows sample rows & net balance summary
+    final previewToggle = find.textContaining('Preview First 5 Rows & Net Balance Summary');
+    expect(previewToggle, findsOneWidget);
+    await tester.ensureVisible(previewToggle);
+    await tester.tap(previewToggle);
+    await tester.pumpAndSettle();
+    expect(find.text('NET BALANCE SUMMARY'), findsOneWidget);
+    expect(find.text('SAMPLE TRANSACTIONS (5 OF 5)'), findsOneWidget);
+    expect(find.text('Fans'), findsWidgets);
+
     // Tap Back to CSV / Group Selection and confirm we return to Step 0
     final backBtn = find.text('Back to CSV / Group Selection');
     await tester.ensureVisible(backBtn);

@@ -57,6 +57,7 @@ class _CsvImportSheetState extends ConsumerState<CsvImportSheet> {
   int _currentStep = 0; // 0: Input, 1: Preview & Map, 2: Importing
   bool _showTutorial = false;
   bool _showPasteBox = false;
+  bool _showSpotCheckPreview = false;
 
   Group? _selectedExistingGroup;
 
@@ -929,6 +930,8 @@ class _CsvImportSheetState extends ConsumerState<CsvImportSheet> {
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        _buildSpotCheckPreviewCard(result, colors),
         const SizedBox(height: 18),
 
         // Member Identity Mapping Section
@@ -1129,6 +1132,174 @@ class _CsvImportSheetState extends ConsumerState<CsvImportSheet> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildSpotCheckPreviewCard(
+    SplitwiseParseResult result,
+    AppThemeColors colors,
+  ) {
+    final previewRows = result.rows.take(5).toList();
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.screen,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            onTap: () =>
+                setState(() => _showSpotCheckPreview = !_showSpotCheckPreview),
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(Icons.fact_check_outlined, size: 16, color: colors.cyan),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Preview First ${previewRows.length} Rows & Net Balance Summary',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: colors.textMain,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _showSpotCheckPreview
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    color: colors.textSecondary,
+                    size: 20,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_showSpotCheckPreview)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Divider(color: colors.border, height: 1),
+                  const SizedBox(height: 10),
+                  Text(
+                    'SAMPLE TRANSACTIONS (${previewRows.length} OF ${result.rows.length})',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.7,
+                      color: colors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  ...previewRows.map((row) {
+                    final dateStr =
+                        '${row.date.year}-${row.date.month.toString().padLeft(2, '0')}-${row.date.day.toString().padLeft(2, '0')}';
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  row.description,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.textMain,
+                                  ),
+                                ),
+                                Text(
+                                  '$dateStr • ${row.primaryPayerName}${row.isPayment ? ' (settlement)' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: colors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            CurrencyFormatter.format(row.cost),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: row.isPayment ? colors.emerald : colors.textMain,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                  if (result.cumulativeNetBalances.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Divider(color: colors.border, height: 1),
+                    const SizedBox(height: 10),
+                    Text(
+                      'NET BALANCE SUMMARY',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.7,
+                        color: colors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    ...result.memberNames.map((name) {
+                      final net = result.cumulativeNetBalances[name] ?? 0.0;
+                      final isPositive = net > 0.01;
+                      final isNegative = net < -0.01;
+                      final color = isPositive
+                          ? colors.emerald
+                          : (isNegative ? colors.crimson : colors.textSecondary);
+                      final prefix = isPositive ? '+' : (isNegative ? '-' : '');
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.textMain,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '$prefix${CurrencyFormatter.format(net.abs())}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 

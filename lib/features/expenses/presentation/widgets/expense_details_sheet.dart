@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/expense.dart';
+import '../../../../core/models/expense_shortcut.dart';
 import '../../../../core/models/friend.dart';
 import '../../../../core/models/group_member.dart';
 import '../../../../core/models/split.dart';
+import '../../../../core/utils/csv_member_remapper.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/widgets/category_icon.dart';
 import '../../../../core/widgets/user_avatar.dart';
@@ -124,6 +126,231 @@ class ExpenseDetailsSheet extends ConsumerWidget {
     );
   }
 
+  Future<void> _handleSaveAsShortcut(
+    BuildContext context,
+    WidgetRef ref,
+    Expense targetExpense,
+  ) async {
+    if (cohortId.isEmpty) return;
+    final colors = context.colors;
+    final titleCtrl = TextEditingController(text: targetExpense.title);
+    String? cadence; // null | 'weekly' | 'monthly'
+    int dayOfMonth = targetExpense.createdAt.day.clamp(1, 28);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            backgroundColor: colors.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: colors.border),
+            ),
+            title: Row(
+              children: [
+                Icon(Icons.bolt_rounded, color: colors.amber, size: 22),
+                const SizedBox(width: 8),
+                Text(
+                  'Save as Shortcut',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: colors.textMain,
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: titleCtrl,
+                    style: TextStyle(color: colors.textMain, fontSize: 14),
+                    decoration: InputDecoration(
+                      labelText: 'Shortcut Title',
+                      labelStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.screen,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'REPEAT SCHEDULE',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.8,
+                      color: colors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('One-tap only'),
+                        selected: cadence == null,
+                        onSelected: (_) => setDialogState(() => cadence = null),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Weekly'),
+                        selected: cadence == 'weekly',
+                        onSelected: (_) =>
+                            setDialogState(() => cadence = 'weekly'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Monthly'),
+                        selected: cadence == 'monthly',
+                        onSelected: (_) =>
+                            setDialogState(() => cadence = 'monthly'),
+                      ),
+                    ],
+                  ),
+                  if (cadence == 'monthly') ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Due day of month:',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.textSecondary,
+                          ),
+                        ),
+                        DropdownButton<int>(
+                          value: dayOfMonth,
+                          dropdownColor: colors.surfaceElevated,
+                          items: List.generate(28, (i) => i + 1)
+                              .map(
+                                (d) => DropdownMenuItem(
+                                  value: d,
+                                  child: Text(
+                                    'Day $d',
+                                    style: TextStyle(color: colors.textMain),
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setDialogState(() => dayOfMonth = val);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text('Cancel',
+                    style: TextStyle(color: colors.textSecondary)),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.cyan,
+                  foregroundColor: const Color(0xFF0F172A),
+                ),
+                child: const Text('Save',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    final trimmedTitle = titleCtrl.text.trim();
+    titleCtrl.dispose();
+
+    if (confirmed != true || trimmedTitle.isEmpty) return;
+
+    final now = DateTime.now();
+    final baseShortcut = ExpenseShortcut(
+      id: 'short_${now.millisecondsSinceEpoch}',
+      cohortId: cohortId,
+      title: trimmedTitle,
+      category: targetExpense.category,
+      customIcon: targetExpense.customIcon,
+      amount: targetExpense.totalAmount,
+      paidByUserId: targetExpense.paidByUserId,
+      splitType: targetExpense.splitType.toDbString(),
+      isMultiplePayers: targetExpense.payers.length > 1,
+      paidAmounts: targetExpense.payers.length > 1
+          ? {for (final p in targetExpense.payers) p.userId: p.amount}
+          : null,
+      includedMemberIds: targetExpense.splits.map((s) => s.userId).toList(),
+      exactSplits: targetExpense.splitType == SplitType.exact
+          ? {for (final s in targetExpense.splits) s.userId: s.amount}
+          : null,
+      percentageSplits: targetExpense.splitType == SplitType.percentage
+          ? {
+              for (final s in targetExpense.splits)
+                if (s.percentage != null) s.userId: s.percentage!,
+            }
+          : null,
+      sharesSplits: targetExpense.splitType == SplitType.shares
+          ? {
+              for (final s in targetExpense.splits)
+                if (s.shares != null) s.userId: s.shares!,
+            }
+          : null,
+      adjustmentSplits: targetExpense.splitType == SplitType.adjustment
+          ? {
+              for (final s in targetExpense.splits)
+                if (s.adjustment != null) s.userId: s.adjustment!,
+            }
+          : null,
+      recurrenceCadence: cadence,
+      recurrenceDayOfMonth: cadence == 'monthly' ? dayOfMonth : null,
+      createdAt: now,
+    );
+
+    final finalShortcut = cadence != null
+        ? baseShortcut.copyWith(nextDueAt: baseShortcut.computeNextDueDate())
+        : baseShortcut;
+
+    try {
+      await ref
+          .read(expenseShortcutsProvider(cohortId).notifier)
+          .addShortcut(finalShortcut);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              finalShortcut.isRecurring
+                  ? 'Saved recurring shortcut "$trimmedTitle" (${finalShortcut.recurrenceLabel})'
+                  : 'Saved 1-tap shortcut "$trimmedTitle"',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not save shortcut: $e'),
+            backgroundColor: colors.crimson,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.colors;
@@ -174,8 +401,35 @@ class ExpenseDetailsSheet extends ConsumerWidget {
     } else {
       final singlePayerName = isCurrentUserPayer
           ? 'You'
-          : (payerMember?.displayName ?? liveExpense.paidByName ?? 'A member');
+          : CsvMemberRemapper.formatParticipantName(
+              liveExpense.paidByUserId,
+              resolvedMemberName: payerMember?.displayName,
+              fallback: liveExpense.paidByName ?? 'A member',
+            );
       heroPayerText = 'Paid by $singlePayerName';
+    }
+
+    final hasCreatorInfo = (liveExpense.createdByUserId != null &&
+            liveExpense.createdByUserId!.isNotEmpty) ||
+        (liveExpense.createdByName != null &&
+            liveExpense.createdByName!.isNotEmpty);
+    String? addedByLabel;
+    if (hasCreatorInfo) {
+      final isCreatorMe = currentUser != null &&
+          liveExpense.createdByUserId == currentUser.id;
+      if (isCreatorMe) {
+        addedByLabel = 'You';
+      } else {
+        final creatorMember = members
+            .where((m) => m.userId == liveExpense.createdByUserId)
+            .firstOrNull;
+        addedByLabel = CsvMemberRemapper.formatParticipantName(
+          liveExpense.createdByUserId ?? '',
+          resolvedMemberName:
+              creatorMember?.displayName ?? liveExpense.createdByName,
+          fallback: liveExpense.createdByName ?? 'Member',
+        );
+      }
     }
 
     final formattedDate = DateFormat('EEEE, MMM d, y • h:mm a').format(liveExpense.createdAt);
@@ -237,6 +491,13 @@ class ExpenseDetailsSheet extends ConsumerWidget {
               ),
               Row(
                 children: [
+                  if (cohortId.isNotEmpty)
+                    IconButton(
+                      onPressed: () =>
+                          _handleSaveAsShortcut(context, ref, liveExpense),
+                      icon: Icon(Icons.bolt_rounded, size: 20, color: colors.amber),
+                      tooltip: 'Save as Shortcut',
+                    ),
                   IconButton(
                     onPressed: () => _handleEdit(context, liveExpense),
                     icon: Icon(Icons.edit_outlined, size: 20, color: colors.cyan),
@@ -294,6 +555,17 @@ class ExpenseDetailsSheet extends ConsumerWidget {
                     color: colors.textMain,
                   ),
                 ),
+                if (addedByLabel != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    'Added by $addedByLabel',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colors.textSecondary,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text(
                   formattedDate,
@@ -365,7 +637,12 @@ class ExpenseDetailsSheet extends ConsumerWidget {
                   final payer = liveExpense.payers[index];
                   final isMe = payer.userId == currentUser?.id;
                   final member = members.where((m) => m.userId == payer.userId).firstOrNull;
-                  final name = isMe ? 'You' : (member?.displayName ?? 'Member');
+                  final name = isMe
+                      ? 'You'
+                      : CsvMemberRemapper.formatParticipantName(
+                          payer.userId,
+                          resolvedMemberName: member?.displayName,
+                        );
 
                   return Material(
                     color: Colors.transparent,
@@ -476,7 +753,12 @@ class ExpenseDetailsSheet extends ConsumerWidget {
                 final split = liveExpense.splits[index];
                 final isMe = split.userId == currentUser?.id;
                 final member = members.where((m) => m.userId == split.userId).firstOrNull;
-                final name = isMe ? 'You' : (member?.displayName ?? 'Member');
+                final name = isMe
+                    ? 'You'
+                    : CsvMemberRemapper.formatParticipantName(
+                        split.userId,
+                        resolvedMemberName: member?.displayName,
+                      );
 
                 final paidAmt = liveExpense.userPaidAmount(split.userId);
                 final net = paidAmt - split.amount;

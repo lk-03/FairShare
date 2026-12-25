@@ -36,13 +36,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
   }
 
-  Future<void> _loadInitialData() async {
+  Future<void> _loadInitialData({bool forceRefresh = false}) async {
     try {
       await ref.read(currentUserProvider.notifier).refresh();
     } catch (_) {}
     if (!mounted) return;
 
-    await ref.read(groupsProvider.notifier).loadUserGroups();
+    final groupsNotifier = ref.read(groupsProvider.notifier);
+    if (forceRefresh) {
+      await groupsNotifier.forceLoadUserGroups();
+    } else {
+      await groupsNotifier.loadUserGroups();
+    }
     if (!mounted) return;
 
     final groups = ref.read(groupsProvider).value ?? [];
@@ -50,9 +55,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     for (int i = 0; i < activeGroups.length; i += 4) {
       final end = (i + 4) > activeGroups.length ? activeGroups.length : i + 4;
       await Future.wait(
-        activeGroups
-            .sublist(i, end)
-            .map((c) => ref.read(groupExpensesProvider(c.id).notifier).loadExpenses()),
+        activeGroups.sublist(i, end).map((c) {
+          final notifier = ref.read(groupExpensesProvider(c.id).notifier);
+          return forceRefresh
+              ? notifier.forceRefreshExpenses()
+              : notifier.loadExpenses();
+        }),
       );
     }
 
@@ -63,9 +71,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       for (int i = 0; i < accepted.length; i += 4) {
         final end = (i + 4) > accepted.length ? accepted.length : i + 4;
         await Future.wait(
-          accepted
-              .sublist(i, end)
-              .map((f) => ref.read(friendExpensesProvider(f.id).notifier).loadExpenses()),
+          accepted.sublist(i, end).map((f) {
+            final notifier = ref.read(friendExpensesProvider(f.id).notifier);
+            return forceRefresh
+                ? notifier.forceRefreshExpenses()
+                : notifier.loadExpenses();
+          }),
         );
       }
     } catch (_) {}
@@ -150,7 +161,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget build(BuildContext context) {
     ref.listen<UserProfile?>(currentUserProvider, (prev, next) {
       if (prev?.id != next?.id && next != null && mounted) {
-        _loadInitialData();
+        _loadInitialData(forceRefresh: true);
       }
     });
 
@@ -160,7 +171,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     return Scaffold(
       backgroundColor: colors.screen,
       body: RefreshIndicator(
-        onRefresh: _loadInitialData,
+        onRefresh: () => _loadInitialData(forceRefresh: true),
         color: colors.cyan,
         backgroundColor: colors.surface,
         child: SingleChildScrollView(
@@ -178,7 +189,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
               // Offline/Sync Banner
               OfflineSyncBanner(
-                onRetry: _loadInitialData,
+                onRetry: () => _loadInitialData(forceRefresh: true),
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
               ),
 

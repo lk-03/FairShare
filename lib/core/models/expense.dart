@@ -23,6 +23,8 @@ class Expense {
   final DateTime createdAt;
   final DateTime updatedAt;
   final String? paidByName;
+  final String? createdByUserId;
+  final String? createdByName;
 
   const Expense({
     required this.id,
@@ -44,6 +46,8 @@ class Expense {
     required this.createdAt,
     required this.updatedAt,
     this.paidByName,
+    this.createdByUserId,
+    this.createdByName,
   });
 
   bool get is1on1 => friendshipId != null && friendshipId!.isNotEmpty;
@@ -229,6 +233,35 @@ class Expense {
       }
     }
 
+    String? parsedCreatedByUserId =
+        json['created_by'] as String? ?? json['createdBy'] as String?;
+    String? parsedCreatedByName =
+        json['created_by_name'] as String? ?? json['createdByName'] as String?;
+
+    // Decode [FS_CREATED_BY: ...] metadata tag if present in notes
+    if (cleanNotes != null && cleanNotes.contains('[FS_CREATED_BY:')) {
+      final regExp = RegExp(r'\[FS_CREATED_BY:\s*(.*?)\]', dotAll: true);
+      final match = regExp.firstMatch(cleanNotes);
+      if (match != null) {
+        final rawCreator = match.group(1)?.trim();
+        if (rawCreator != null && rawCreator.isNotEmpty) {
+          if (rawCreator.startsWith('{')) {
+            try {
+              final decoded = jsonDecode(rawCreator);
+              if (decoded is Map) {
+                parsedCreatedByUserId ??= decoded['id'] as String?;
+                parsedCreatedByName ??= decoded['name'] as String?;
+              }
+            } catch (_) {}
+          } else {
+            parsedCreatedByUserId ??= rawCreator;
+          }
+        }
+        cleanNotes = cleanNotes.replaceAll(regExp, '').trim();
+        if (cleanNotes.isEmpty) cleanNotes = null;
+      }
+    }
+
     final totalAmt = (json['total_amount'] as num?)?.toDouble() ??
         (json['totalAmount'] as num?)?.toDouble() ??
         0.0;
@@ -292,6 +325,8 @@ class Expense {
               ? DateTime.tryParse(json['updatedAt'].toString()) ?? DateTime.now()
               : DateTime.now()),
       paidByName: parsedPaidByName,
+      createdByUserId: parsedCreatedByUserId,
+      createdByName: parsedCreatedByName,
     );
   }
 
@@ -311,6 +346,11 @@ class Expense {
       'splits': splits.map((s) => s.toJson()).toList(),
       if (receiptUrl != null) 'receipt_url': receiptUrl,
       if (notes != null) 'notes': notes,
+      if (paidByName != null) 'paid_by_name': paidByName,
+      if (createdByUserId != null && createdByUserId!.isNotEmpty)
+        'created_by': createdByUserId,
+      if (createdByName != null && createdByName!.isNotEmpty)
+        'created_by_name': createdByName,
       'is_deleted': isDeleted,
       if (deletedAt != null) 'deleted_at': deletedAt!.toIso8601String(),
       'created_at': createdAt.toIso8601String(),
@@ -340,6 +380,8 @@ class Expense {
     DateTime? createdAt,
     DateTime? updatedAt,
     String? paidByName,
+    String? createdByUserId,
+    String? createdByName,
   }) {
     return Expense(
       id: id ?? this.id,
@@ -361,6 +403,8 @@ class Expense {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       paidByName: paidByName ?? this.paidByName,
+      createdByUserId: createdByUserId ?? this.createdByUserId,
+      createdByName: createdByName ?? this.createdByName,
     );
   }
 

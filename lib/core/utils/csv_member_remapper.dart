@@ -30,6 +30,8 @@ class CsvMemberRemapper {
       RegExp(r'\[FS_PAYERS:\s*(\[.*?\])\]', dotAll: true);
   static final RegExp _fsShadowSplitsRegex =
       RegExp(r'\[FS_SHADOW_SPLITS:\s*(\[.*?\])\]', dotAll: true);
+  static final RegExp _fsCreatedByRegex =
+      RegExp(r'\[FS_CREATED_BY:\s*(.*?)\]', dotAll: true);
 
   /// Returns `true` if [expense] originated from a Splitwise CSV import or holds shadow IDs.
   static bool isImportedExpense(Expense expense) {
@@ -57,6 +59,24 @@ class CsvMemberRemapper {
     return userId;
   }
 
+  /// Formats a participant name for display, labeling former shadow members cleanly.
+  static String formatParticipantName(
+    String userId, {
+    String? resolvedMemberName,
+    String fallback = 'Member',
+  }) {
+    if (resolvedMemberName != null && resolvedMemberName.trim().isNotEmpty) {
+      return resolvedMemberName;
+    }
+    if (userId.startsWith(shadowMemberPrefix)) {
+      final raw = shadowDisplayName(userId).trim();
+      if (raw.isNotEmpty) {
+        return '$raw (former)';
+      }
+    }
+    return fallback;
+  }
+
   /// Builds a valid shadow ID from a plain member display name.
   static String toShadowId(String displayName) {
     final cleaned = displayName.trim();
@@ -71,6 +91,7 @@ class CsvMemberRemapper {
         .replaceAll(_originalPayerRegex, '')
         .replaceAll(_fsPayersRegex, '')
         .replaceAll(_fsShadowSplitsRegex, '')
+        .replaceAll(_fsCreatedByRegex, '')
         .split('\n')
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)

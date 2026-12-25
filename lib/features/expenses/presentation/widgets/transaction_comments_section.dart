@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../config/theme/app_colors.dart';
+import '../../../../core/models/comment.dart';
+import '../../../../core/utils/expense_audit_helper.dart';
 import '../../../../core/widgets/user_avatar.dart';
 import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/expenses_provider.dart';
@@ -192,7 +194,8 @@ class _TransactionCommentsSectionState
     final colors = context.colors;
     final commentsAsync =
         ref.watch(expenseCommentsProvider(widget.expenseId));
-    final comments = commentsAsync.value ?? [];
+    final comments = List<TransactionComment>.from(commentsAsync.value ?? [])
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     final members = ref.watch(groupMembersProvider(widget.cohortId));
     final currentUser = ref.watch(currentUserProvider);
 
@@ -275,6 +278,73 @@ class _TransactionCommentsSectionState
                         : (member?.profile?.displayName ??
                             comment.profile?.displayName ??
                             'User');
+
+                    if (ExpenseAuditHelper.isAuditComment(comment.content)) {
+                      final auditText =
+                          ExpenseAuditHelper.stripPrefix(comment.content);
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: colors.amber.withValues(alpha: 0.14),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: colors.amber.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.edit_note_rounded,
+                              size: 16,
+                              color: colors.amber,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      '$name edited',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: colors.amber,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      _formatTimeAgo(comment.createdAt),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w500,
+                                        color: colors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  auditText.startsWith('Edited: ')
+                                      ? auditText.substring('Edited: '.length)
+                                      : auditText,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontStyle: FontStyle.italic,
+                                    color: colors.textSecondary,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    }
 
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.start,

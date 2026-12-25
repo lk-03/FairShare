@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/models/expense.dart';
 import '../../core/models/friend.dart';
 import '../../core/models/friend_balance.dart';
+import '../../core/utils/async_load_coordinator.dart';
 import '../../core/utils/debounced_realtime_helper.dart';
 import '../repositories/friend_repository.dart';
 import '../services/supabase_service.dart';
@@ -28,11 +29,13 @@ final friendRepositoryProvider = Provider<FriendRepository>((ref) {
 
 class FriendsNotifier extends AsyncNotifier<List<Friend>> {
   DebouncedRealtimeHelper? _realtime;
+  final AsyncLoadCoordinator _loadCoordinator = AsyncLoadCoordinator();
+  bool _forceNextLoad = false;
 
   @override
   Future<List<Friend>> build() async {
     _realtime?.dispose();
-    final helper = DebouncedRealtimeHelper(onRefresh: refresh);
+    final helper = DebouncedRealtimeHelper(onRefresh: forceRefresh);
     _realtime = helper;
     ref.onDispose(helper.dispose);
 
@@ -75,7 +78,7 @@ class FriendsNotifier extends AsyncNotifier<List<Friend>> {
         (prev, next) {
           if (prev != null && next > prev) {
             helper.resubscribe();
-            refresh();
+            forceRefresh();
           }
         },
       );
@@ -84,7 +87,18 @@ class FriendsNotifier extends AsyncNotifier<List<Friend>> {
     return repo.fetchFriends(uid);
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh() {
+    final force = _forceNextLoad;
+    _forceNextLoad = false;
+    return _loadCoordinator.run(_performRefresh, force: force);
+  }
+
+  Future<void> forceRefresh() {
+    _forceNextLoad = true;
+    return refresh();
+  }
+
+  Future<void> _performRefresh() async {
     if (!ref.mounted) return;
     if (!state.hasValue) {
       state = const AsyncValue.loading();
@@ -223,6 +237,8 @@ final isFriendProvider = Provider.family<bool, String>((ref, targetUserId) {
 class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
   late final String _friendshipId;
   DebouncedRealtimeHelper? _realtime;
+  final AsyncLoadCoordinator _loadCoordinator = AsyncLoadCoordinator();
+  bool _forceNextLoad = false;
 
   FriendExpensesNotifier(String friendshipId) {
     _friendshipId = friendshipId;
@@ -231,7 +247,7 @@ class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
   @override
   AsyncValue<List<Expense>> build() {
     _realtime?.dispose();
-    final helper = DebouncedRealtimeHelper(onRefresh: loadExpenses);
+    final helper = DebouncedRealtimeHelper(onRefresh: forceRefreshExpenses);
     _realtime = helper;
     ref.onDispose(helper.dispose);
 
@@ -261,7 +277,7 @@ class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
         (prev, next) {
           if (prev != null && next > prev) {
             helper.resubscribe();
-            loadExpenses();
+            forceRefreshExpenses();
           }
         },
       );
@@ -272,7 +288,18 @@ class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
     return AsyncValue.data(cached.where((e) => !e.isDeleted).toList());
   }
 
-  Future<void> loadExpenses() async {
+  Future<void> loadExpenses() {
+    final force = _forceNextLoad;
+    _forceNextLoad = false;
+    return _loadCoordinator.run(_performLoadExpenses, force: force);
+  }
+
+  Future<void> forceRefreshExpenses() {
+    _forceNextLoad = true;
+    return loadExpenses();
+  }
+
+  Future<void> _performLoadExpenses() async {
     if (!ref.mounted) return;
     if (!state.hasValue) {
       state = const AsyncValue.loading();
@@ -301,11 +328,26 @@ class FriendExpensesNotifier extends Notifier<AsyncValue<List<Expense>>> {
 
   Future<Expense> updateExpense(Expense expense) async {
     final repo = ref.read(expenseRepositoryProvider);
+    final current = state.value ?? [];
+    final previous = current.where((e) => e.id == expense.id).firstOrNull;
     final effective = expense.copyWith(friendshipId: _friendshipId);
     final saved = await repo.updateExpense(effective);
-    final current = state.value ?? [];
     state = AsyncValue.data(
       current.map((e) => e.id == saved.id ? saved : e).toList(),
+    );
+
+    final currentUser = ref.read(currentUserProvider);
+    final friends = ref.read(friendsProvider).value ?? [];
+    final friend = friends.where((f) => f.id == _friendshipId).firstOrNull;
+    final memberNames = <String, String>{
+      if (currentUser != null) currentUser.id: currentUser.displayName,
+      if (friend != null) friend.friendUserId: friend.profile.displayName,
+    };
+    await recordExpenseEditAuditComment(
+      ref,
+      previous: previous,
+      saved: saved,
+      memberNames: memberNames,
     );
     return saved;
   }

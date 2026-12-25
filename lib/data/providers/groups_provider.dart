@@ -5,6 +5,7 @@ import '../../core/models/group_member.dart';
 import '../../core/models/comment.dart';
 import '../../core/models/friend.dart';
 import '../../core/models/profile.dart';
+import '../../core/utils/async_load_coordinator.dart';
 import '../../core/utils/debounced_realtime_helper.dart';
 import '../repositories/group_repository.dart';
 import '../services/supabase_service.dart';
@@ -33,6 +34,8 @@ final groupRepositoryProvider = Provider<GroupRepository>((ref) {
 
 class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
   DebouncedRealtimeHelper? _realtime;
+  final AsyncLoadCoordinator _loadCoordinator = AsyncLoadCoordinator();
+  bool _forceNextLoad = false;
 
   void _setupRealtimeForUser(String? userId) {
     final helper = _realtime;
@@ -73,7 +76,7 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
   @override
   AsyncValue<List<Group>> build() {
     _realtime?.dispose();
-    final helper = DebouncedRealtimeHelper(onRefresh: loadUserGroups);
+    final helper = DebouncedRealtimeHelper(onRefresh: forceLoadUserGroups);
     _realtime = helper;
     ref.onDispose(helper.dispose);
 
@@ -81,7 +84,8 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
     ref.listen<UserProfile?>(currentUserProvider, (prev, next) {
       if (prev?.id != next?.id) {
         _setupRealtimeForUser(next?.id);
-        Future.microtask(loadUserGroups);
+        _loadCoordinator.invalidate();
+        Future.microtask(forceLoadUserGroups);
       }
     });
 
@@ -90,7 +94,7 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
       (prev, next) {
         if (prev != null && next > prev) {
           helper.resubscribe();
-          loadUserGroups();
+          forceLoadUserGroups();
         }
       },
     );
@@ -100,7 +104,18 @@ class GroupsNotifier extends Notifier<AsyncValue<List<Group>>> {
     return AsyncValue.data(cached);
   }
 
-  Future<void> loadUserGroups() async {
+  Future<void> loadUserGroups() {
+    final force = _forceNextLoad;
+    _forceNextLoad = false;
+    return _loadCoordinator.run(_performLoadUserGroups, force: force);
+  }
+
+  Future<void> forceLoadUserGroups() {
+    _forceNextLoad = true;
+    return loadUserGroups();
+  }
+
+  Future<void> _performLoadUserGroups() async {
     if (!ref.mounted) return;
     final currentUser = ref.read(currentUserProvider);
     if (currentUser == null) {

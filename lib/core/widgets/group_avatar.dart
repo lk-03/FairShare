@@ -23,6 +23,15 @@ class GroupAvatar extends StatelessWidget {
     final colors = context.colors;
 
     if (avatarUrl != null && avatarUrl!.trim().isNotEmpty) {
+      final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+      final cachePx = (size * dpr).round().clamp(48, 256);
+      final fallback = CategoryIcon(
+        category: category,
+        customIcon: customIcon,
+        size: size,
+        variant: variant,
+      );
+
       return Container(
         width: size,
         height: size,
@@ -36,29 +45,17 @@ class GroupAvatar extends StatelessWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: Image.network(
-          avatarUrl!,
+          avatarUrl!.trim(),
+          width: size,
+          height: size,
+          cacheWidth: cachePx,
+          cacheHeight: cachePx,
+          gaplessPlayback: true,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => CategoryIcon(
-            category: category,
-            customIcon: customIcon,
-            size: size,
-            variant: variant,
-          ),
-          loadingBuilder: (context, child, loadingProgress) {
+          errorBuilder: (_, _, _) => fallback,
+          loadingBuilder: (_, child, loadingProgress) {
             if (loadingProgress == null) return child;
-            return Container(
-              color: colors.accentPill,
-              child: Center(
-                child: SizedBox(
-                  width: size * 0.4,
-                  height: size * 0.4,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(colors.cyan),
-                  ),
-                ),
-              ),
-            );
+            return Container(color: colors.accentPill);
           },
         ),
       );

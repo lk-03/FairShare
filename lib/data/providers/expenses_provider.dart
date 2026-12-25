@@ -6,8 +6,10 @@ import '../../core/models/comment.dart';
 import '../../core/models/direct_debt.dart';
 import '../../core/models/expense.dart';
 import '../../core/models/expense_shortcut.dart';
+import '../../core/utils/async_load_coordinator.dart';
 import '../../core/utils/csv_member_remapper.dart';
 import '../../core/utils/debounced_realtime_helper.dart';
+import '../../core/utils/expense_audit_helper.dart';
 import '../repositories/expense_repository.dart';
 import '../services/supabase_service.dart';
 import 'auth_provider.dart';
@@ -37,6 +39,9 @@ class GroupExpensesNotifier
     extends Notifier<AsyncValue<List<Expense>>> {
   late final String _cohortId;
   DebouncedRealtimeHelper? _realtime;
+  final AsyncLoadCoordinator _loadCoordinator = AsyncLoadCoordinator();
+  bool _hasPurgedExpired = false;
+  bool _forceNextLoad = false;
 
   GroupExpensesNotifier(String cohortId) {
     _cohortId = cohortId;
@@ -45,7 +50,7 @@ class GroupExpensesNotifier
   @override
   AsyncValue<List<Expense>> build() {
     _realtime?.dispose();
-    final helper = DebouncedRealtimeHelper(onRefresh: loadExpenses);
+    final helper = DebouncedRealtimeHelper(onRefresh: forceRefreshExpenses);
     _realtime = helper;
     ref.onDispose(helper.dispose);
 
@@ -75,7 +80,7 @@ class GroupExpensesNotifier
         (prev, next) {
           if (prev != null && next > prev) {
             helper.resubscribe();
-            loadExpenses();
+            forceRefreshExpenses();
           }
         },
       );
@@ -86,14 +91,31 @@ class GroupExpensesNotifier
     return AsyncValue.data(cached.where((e) => !e.isDeleted).toList());
   }
 
-  Future<void> loadExpenses() async {
+  Future<void> loadExpenses() {
+    final force = _forceNextLoad;
+    _forceNextLoad = false;
+    return _loadCoordinator.run(
+      () => _performLoadExpenses(purgeExpired: force || !_hasPurgedExpired),
+      force: force,
+    );
+  }
+
+  Future<void> forceRefreshExpenses() {
+    _forceNextLoad = true;
+    return loadExpenses();
+  }
+
+  Future<void> _performLoadExpenses({required bool purgeExpired}) async {
     if (!ref.mounted) return;
     if (!state.hasValue) {
       state = const AsyncValue.loading();
     }
     try {
       final repo = ref.read(expenseRepositoryProvider);
-      await repo.purgeExpiredDeletedExpenses(_cohortId);
+      if (purgeExpired) {
+        await repo.purgeExpiredDeletedExpenses(_cohortId);
+        _hasPurgedExpired = true;
+      }
       final expenses = await repo.fetchExpensesForCohort(_cohortId);
       if (!ref.mounted) return;
       state = AsyncValue.data(expenses.where((e) => !e.isDeleted).toList());
@@ -115,9 +137,21 @@ class GroupExpensesNotifier
 
   Future<Expense> updateExpense(Expense expense) async {
     final repo = ref.read(expenseRepositoryProvider);
-    final saved = await repo.updateExpense(expense);
     final current = state.value ?? [];
+    final previous = current.where((e) => e.id == expense.id).firstOrNull;
+    final saved = await repo.updateExpense(expense);
     state = AsyncValue.data(current.map((e) => e.id == saved.id ? saved : e).toList());
+
+    final members = ref.read(groupMembersProvider(_cohortId));
+    final memberNames = {
+      for (final m in members) m.userId: m.displayName,
+    };
+    await recordExpenseEditAuditComment(
+      ref,
+      previous: previous,
+      saved: saved,
+      memberNames: memberNames,
+    );
     return saved;
   }
 
@@ -196,32 +230,29 @@ final groupTrashExpensesProvider =
     ..sort((a, b) => (b.deletedAt ?? b.updatedAt).compareTo(a.deletedAt ?? a.updatedAt));
 });
 
-/// Computes simplified min-flow direct debt settlements for a cohort
-final groupDebtsProvider =
-    Provider.family<List<DirectDebt>, String>((ref, cohortId) {
+/// Memoized per-cohort debt simplification shared by debts, member balances, and summaries.
+final groupSimplificationProvider =
+    Provider.family<DebtSimplificationResult, String>((ref, cohortId) {
   final expenses = ref.watch(groupExpensesProvider(cohortId)).value ?? [];
   final members = ref.watch(groupMembersProvider(cohortId));
 
-  final result = DebtSimplifier.calculateSimplifiedDebts(
+  return DebtSimplifier.calculateSimplifiedDebts(
     cohortId: cohortId,
     members: members,
     expenses: expenses,
   );
-  return result.simplifiedDebts;
+});
+
+/// Computes simplified min-flow direct debt settlements for a cohort
+final groupDebtsProvider =
+    Provider.family<List<DirectDebt>, String>((ref, cohortId) {
+  return ref.watch(groupSimplificationProvider(cohortId)).simplifiedDebts;
 });
 
 /// Calculates net balances for all members in a cohort (+ is owed, - owes)
 final groupMemberBalancesProvider =
     Provider.family<Map<String, double>, String>((ref, cohortId) {
-  final expenses = ref.watch(groupExpensesProvider(cohortId)).value ?? [];
-  final members = ref.watch(groupMembersProvider(cohortId));
-
-  final result = DebtSimplifier.calculateSimplifiedDebts(
-    cohortId: cohortId,
-    members: members,
-    expenses: expenses,
-  );
-  return result.netBalances;
+  return ref.watch(groupSimplificationProvider(cohortId)).netBalances;
 });
 
 /// Total amount spent in a group across all expenses
@@ -266,13 +297,7 @@ final overallNetBalanceProvider = Provider<OverallNetBalance>((ref) {
   double owe = 0.0;
 
   for (final cohort in activeCohorts) {
-    final expenses = ref.watch(groupExpensesProvider(cohort.id)).value ?? [];
-    final members = ref.watch(groupMembersProvider(cohort.id));
-    final res = DebtSimplifier.calculateSimplifiedDebts(
-      cohortId: cohort.id,
-      members: members,
-      expenses: expenses,
-    );
+    final res = ref.watch(groupSimplificationProvider(cohort.id));
     final userBal = res.netBalances[currentUser.id] ?? 0.0;
     if (userBal > 0.01) {
       owed += userBal;
@@ -442,6 +467,7 @@ class ExpenseCommentsNotifier
     try {
       final repo = ref.read(expenseRepositoryProvider);
       final comments = await repo.fetchCommentsForExpense(_expenseId);
+      comments.sort((a, b) => a.createdAt.compareTo(b.createdAt));
       if (!ref.mounted) return;
       state = AsyncValue.data(comments);
     } catch (e, st) {
@@ -467,11 +493,33 @@ class ExpenseCommentsNotifier
 
     final saved = await repo.addComment(newComment);
     final current = state.value ?? [];
-    state = AsyncValue.data([
+    final updated = [
       ...current.where((c) => c.id != saved.id && c.id != newComment.id),
       saved,
-    ]);
+    ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    state = AsyncValue.data(updated);
     return saved;
+  }
+}
+
+/// Logs an audit-trail comment when an expense is edited.
+Future<void> recordExpenseEditAuditComment(
+  Ref ref, {
+  required Expense? previous,
+  required Expense saved,
+  Map<String, String> memberNames = const {},
+}) async {
+  if (previous == null) return;
+  final summary = ExpenseAuditHelper.buildEditSummary(
+    before: previous,
+    after: saved,
+    memberNames: memberNames,
+  );
+  if (summary == null) return;
+  try {
+    await ref.read(expenseCommentsProvider(saved.id).notifier).addComment(summary);
+  } catch (_) {
+    // Non-fatal: the expense update itself already succeeded.
   }
 }
 
@@ -497,13 +545,20 @@ class ExpenseShortcutsNotifier
   }
 
   Future<void> loadShortcuts() async {
-    state = const AsyncValue.loading();
+    if (!ref.mounted) return;
+    if (!state.hasValue) {
+      state = const AsyncValue.loading();
+    }
     try {
       final repo = ref.read(expenseRepositoryProvider);
       final shortcuts = await repo.fetchShortcuts(_cohortId);
+      if (!ref.mounted) return;
       state = AsyncValue.data(shortcuts);
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      if (!ref.mounted) return;
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
     }
   }
 
@@ -511,7 +566,20 @@ class ExpenseShortcutsNotifier
     final repo = ref.read(expenseRepositoryProvider);
     final saved = await repo.createShortcut(shortcut);
     final current = state.value ?? [];
-    state = AsyncValue.data([...current, saved]);
+    state = AsyncValue.data([
+      ...current.where((s) => s.id != saved.id && s.id != shortcut.id),
+      saved,
+    ]);
+    return saved;
+  }
+
+  Future<ExpenseShortcut> updateShortcut(ExpenseShortcut shortcut) async {
+    final repo = ref.read(expenseRepositoryProvider);
+    final saved = await repo.updateShortcut(shortcut);
+    final current = state.value ?? [];
+    state = AsyncValue.data(
+      current.map((s) => s.id == saved.id ? saved : s).toList(),
+    );
     return saved;
   }
 

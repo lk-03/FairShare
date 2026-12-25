@@ -5,8 +5,10 @@ import 'package:intl/intl.dart';
 import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/direct_debt.dart';
 import '../../../../core/models/expense.dart';
+import '../../../../core/models/expense_shortcut.dart';
 import '../../../../core/models/group.dart';
 import '../../../../core/models/group_member.dart';
+import '../../../../core/utils/csv_member_remapper.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/widgets/category_icon.dart';
 import '../../../../core/widgets/empty_state.dart';
@@ -16,6 +18,8 @@ import '../../../../data/providers/auth_provider.dart';
 import '../../../../data/providers/expenses_provider.dart';
 import '../../../../data/providers/groups_provider.dart';
 import '../../../../data/providers/needs_provider.dart';
+import '../../../../data/repositories/expense_repository.dart'
+    show ExpenseSyncException;
 import '../../../expenses/presentation/widgets/add_expense_sheet.dart';
 import '../../../expenses/presentation/widgets/expense_details_sheet.dart';
 import '../../../../core/widgets/user_avatar.dart';
@@ -47,16 +51,46 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
   bool _isMembersExpanded = false;
   String? _openedInitialExpenseId;
   late final PageController _pageController;
+  final TextEditingController _expenseSearchController = TextEditingController();
+  final ValueNotifier<int> _ledgerFilterVersion = ValueNotifier<int>(0);
+  String _expenseSearchQuery = '';
+  String _selectedCategoryFilter = 'all'; // 'all' | 'settlement' | category
+  String? _selectedPayerFilter;
+  bool _showExpenseSearch = false;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _selectedTab);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(groupsProvider.notifier).loadUserGroups();
-      ref.read(groupExpensesProvider(widget.groupId).notifier).loadExpenses();
-      ref.read(groupNeedsProvider(widget.groupId).notifier).loadNeeds();
+    _expenseSearchController.addListener(() {
+      final q = _expenseSearchController.text.trim().toLowerCase();
+      if (q != _expenseSearchQuery) {
+        _expenseSearchQuery = q;
+        _ledgerFilterVersion.value++;
+      }
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final anim = ModalRoute.of(context)?.animation;
+      if (anim != null && anim.status == AnimationStatus.forward) {
+        void onStatus(AnimationStatus status) {
+          if (status == AnimationStatus.completed ||
+              status == AnimationStatus.dismissed) {
+            anim.removeStatusListener(onStatus);
+            if (mounted) _loadGroupData();
+          }
+        }
+        anim.addStatusListener(onStatus);
+      } else {
+        _loadGroupData();
+      }
+    });
+  }
+
+  void _loadGroupData() {
+    ref.read(groupExpensesProvider(widget.groupId).notifier).loadExpenses();
+    ref.read(groupNeedsProvider(widget.groupId).notifier).loadNeeds();
+    ref.read(expenseShortcutsProvider(widget.groupId).notifier).loadShortcuts();
   }
 
   @override
@@ -70,6 +104,8 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
 
   @override
   void dispose() {
+    _expenseSearchController.dispose();
+    _ledgerFilterVersion.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -86,9 +122,10 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
 
   Future<void> _refresh() async {
     await Future.wait([
-      ref.read(groupsProvider.notifier).loadUserGroups(),
-      ref.read(groupExpensesProvider(widget.groupId).notifier).loadExpenses(),
+      ref.read(groupsProvider.notifier).forceLoadUserGroups(),
+      ref.read(groupExpensesProvider(widget.groupId).notifier).forceRefreshExpenses(),
       ref.read(groupNeedsProvider(widget.groupId).notifier).loadNeeds(),
+      ref.read(expenseShortcutsProvider(widget.groupId).notifier).loadShortcuts(),
     ]);
   }
 
@@ -195,6 +232,9 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
     final currentUser = ref.watch(currentUserProvider);
 
     final needs = ref.watch(groupNeedsProvider(widget.groupId)).value ?? [];
+    final shortcuts =
+        ref.watch(expenseShortcutsProvider(widget.groupId)).value ??
+            const <ExpenseShortcut>[];
     final pendingNeeds = needs.where((n) => !n.isCompleted).length;
     final isDesktop = MediaQuery.of(context).size.width > 800;
 
@@ -226,57 +266,18 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
                 },
                 children: [
                   // Tab 0: General Ledger
-                  RefreshIndicator(
-                    onRefresh: _refresh,
-                    color: colors.cyan,
-                    backgroundColor: colors.surface,
-                    child: SingleChildScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                      child: isDesktop
-                          ? Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SizedBox(
-                                  width: 380,
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      _buildBalanceHero(group, userBalance, totalSpent, colors, expenses, debts),
-                                      const SizedBox(height: 20),
-                                      _buildMemberRail(members, group, currentUser?.id, colors, memberBalances),
-                                      const SizedBox(height: 20),
-                                      _buildDebtsSection(group, debts, expenses, members, currentUser?.id, colors, memberBalances),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 24),
-                                Expanded(
-                                  child: _buildExpensesSection(group, expenses, members, currentUser?.id, colors),
-                                ),
-                              ],
-                            )
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                // Group Net Balance Hero Card
-                                _buildBalanceHero(group, userBalance, totalSpent, colors, expenses, debts),
-                                const SizedBox(height: 20),
-
-                                // Horizontal Member Rail
-                                _buildMemberRail(members, group, currentUser?.id, colors, memberBalances),
-                                const SizedBox(height: 24),
-
-                                // Debts to Settle Section
-                                _buildDebtsSection(group, debts, expenses, members, currentUser?.id, colors, memberBalances),
-                                const SizedBox(height: 24),
-
-                                // Chronological Expenses Section
-                                _buildExpensesSection(group, expenses, members, currentUser?.id, colors),
-                                const SizedBox(height: 80), // Padding for floating button
-                              ],
-                            ),
-                    ),
+                  _buildGeneralLedgerTab(
+                    group: group,
+                    expenses: expenses,
+                    shortcuts: shortcuts,
+                    members: members,
+                    debts: debts,
+                    memberBalances: memberBalances,
+                    userBalance: userBalance,
+                    totalSpent: totalSpent,
+                    currentUserId: currentUser?.id,
+                    colors: colors,
+                    isDesktop: isDesktop,
                   ),
 
                   // Tab 1: Spendings
@@ -1255,21 +1256,396 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
     );
   }
 
-  Widget _buildExpensesSection(
-    Group group,
+  bool get _hasActiveExpenseFilter =>
+      _expenseSearchQuery.isNotEmpty ||
+      _selectedCategoryFilter != 'all' ||
+      _selectedPayerFilter != null;
+
+  void _clearExpenseFilters() {
+    _expenseSearchController.clear();
+    _expenseSearchQuery = '';
+    _selectedCategoryFilter = 'all';
+    _selectedPayerFilter = null;
+    _ledgerFilterVersion.value++;
+  }
+
+  List<Expense> _filterExpenses(
     List<Expense> expenses,
+    List<GroupMember> members,
+  ) {
+    if (!_hasActiveExpenseFilter) return expenses;
+    return expenses.where((exp) {
+      if (_selectedCategoryFilter == 'settlement' &&
+          exp.category != 'settlement') {
+        return false;
+      } else if (_selectedCategoryFilter != 'all' &&
+          _selectedCategoryFilter != 'settlement' &&
+          exp.category.toLowerCase() != _selectedCategoryFilter.toLowerCase()) {
+        return false;
+      }
+
+      if (_selectedPayerFilter != null) {
+        final paidByTarget = exp.paidByUserId == _selectedPayerFilter ||
+            exp.payers.any((p) => p.userId == _selectedPayerFilter);
+        if (!paidByTarget) return false;
+      }
+
+      if (_expenseSearchQuery.isNotEmpty) {
+        final titleMatch = exp.title.toLowerCase().contains(_expenseSearchQuery);
+        final notesMatch =
+            (exp.notes ?? '').toLowerCase().contains(_expenseSearchQuery);
+        final catMatch =
+            exp.category.toLowerCase().contains(_expenseSearchQuery);
+        final payerName = members
+                .where((m) => m.userId == exp.paidByUserId)
+                .firstOrNull
+                ?.displayName
+                .toLowerCase() ??
+            (exp.paidByName ?? '').toLowerCase();
+        if (!titleMatch &&
+            !notesMatch &&
+            !catMatch &&
+            !payerName.contains(_expenseSearchQuery)) {
+          return false;
+        }
+      }
+
+      return true;
+    }).toList();
+  }
+
+  Widget _buildGeneralLedgerTab({
+    required Group group,
+    required List<Expense> expenses,
+    required List<ExpenseShortcut> shortcuts,
+    required List<GroupMember> members,
+    required List<DirectDebt> debts,
+    required Map<String, double> memberBalances,
+    required double userBalance,
+    required double totalSpent,
+    required String? currentUserId,
+    required AppThemeColors colors,
+    required bool isDesktop,
+  }) {
+    if (isDesktop) {
+      return RefreshIndicator(
+        onRefresh: _refresh,
+        color: colors.cyan,
+        backgroundColor: colors.surface,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 380,
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildBalanceHero(
+                        group,
+                        userBalance,
+                        totalSpent,
+                        colors,
+                        expenses,
+                        debts,
+                      ),
+                      const SizedBox(height: 20),
+                      _buildMemberRail(
+                        members,
+                        group,
+                        currentUserId,
+                        colors,
+                        memberBalances,
+                      ),
+                      const SizedBox(height: 20),
+                      _buildDebtsSection(
+                        group,
+                        debts,
+                        expenses,
+                        members,
+                        currentUserId,
+                        colors,
+                        memberBalances,
+                      ),
+                      const SizedBox(height: 24),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 24),
+              Expanded(
+                child: ListenableBuilder(
+                  listenable: _ledgerFilterVersion,
+                  child: shortcuts.isNotEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: _buildShortcutsBar(
+                            group,
+                            shortcuts,
+                            members,
+                            currentUserId,
+                            colors,
+                          ),
+                        )
+                      : null,
+                  builder: (context, shortcutsChild) {
+                    final filteredExpenses = _filterExpenses(expenses, members);
+                    return CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        if (shortcutsChild != null)
+                          SliverToBoxAdapter(child: shortcutsChild),
+                        SliverToBoxAdapter(
+                          child: _buildExpensesSectionHeader(
+                            group,
+                            expenses,
+                            filteredExpenses,
+                            members,
+                            currentUserId,
+                            colors,
+                          ),
+                        ),
+                        ..._buildExpensesSlivers(
+                          group,
+                          expenses,
+                          filteredExpenses,
+                          members,
+                          currentUserId,
+                          colors,
+                          bottomPadding: 80,
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final mobileTopContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildBalanceHero(
+          group,
+          userBalance,
+          totalSpent,
+          colors,
+          expenses,
+          debts,
+        ),
+        const SizedBox(height: 20),
+        _buildMemberRail(
+          members,
+          group,
+          currentUserId,
+          colors,
+          memberBalances,
+        ),
+        const SizedBox(height: 24),
+        _buildDebtsSection(
+          group,
+          debts,
+          expenses,
+          members,
+          currentUserId,
+          colors,
+          memberBalances,
+        ),
+        const SizedBox(height: 24),
+        if (shortcuts.isNotEmpty) ...[
+          _buildShortcutsBar(
+            group,
+            shortcuts,
+            members,
+            currentUserId,
+            colors,
+          ),
+          const SizedBox(height: 16),
+        ],
+      ],
+    );
+
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      color: colors.cyan,
+      backgroundColor: colors.surface,
+      child: ListenableBuilder(
+        listenable: _ledgerFilterVersion,
+        child: mobileTopContent,
+        builder: (context, topChild) {
+          final filteredExpenses = _filterExpenses(expenses, members);
+          return CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ?topChild,
+                      _buildExpensesSectionHeader(
+                        group,
+                        expenses,
+                        filteredExpenses,
+                        members,
+                        currentUserId,
+                        colors,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 88),
+                sliver: _buildExpensesSliverBody(
+                  group,
+                  expenses,
+                  filteredExpenses,
+                  members,
+                  currentUserId,
+                  colors,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  List<Widget> _buildExpensesSlivers(
+    Group group,
+    List<Expense> allExpenses,
+    List<Expense> filteredExpenses,
+    List<GroupMember> members,
+    String? currentUserId,
+    AppThemeColors colors, {
+    double bottomPadding = 24,
+  }) {
+    return [
+      SliverPadding(
+        padding: EdgeInsets.only(bottom: bottomPadding),
+        sliver: _buildExpensesSliverBody(
+          group,
+          allExpenses,
+          filteredExpenses,
+          members,
+          currentUserId,
+          colors,
+        ),
+      ),
+    ];
+  }
+
+  Widget _buildExpensesSliverBody(
+    Group group,
+    List<Expense> allExpenses,
+    List<Expense> filteredExpenses,
     List<GroupMember> members,
     String? currentUserId,
     AppThemeColors colors,
   ) {
+    if (allExpenses.isEmpty) {
+      return SliverToBoxAdapter(
+        child: EmptyState(
+          title: 'No Expenses Yet',
+          description:
+              'Log group purchases, bills, and tickets to start splitting fairly.',
+          primaryActionLabel: 'Add Expense',
+          onPrimaryAction: _handleAddExpense,
+        ),
+      );
+    }
+
+    if (filteredExpenses.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: colors.border),
+          ),
+          child: Column(
+            children: [
+              Icon(Icons.search_off_rounded, size: 28, color: colors.textSecondary),
+              const SizedBox(height: 8),
+              Text(
+                'No matching expenses',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  color: colors.textMain,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Try a different search term or clear your active filters.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: colors.textSecondary),
+              ),
+              const SizedBox(height: 10),
+              TextButton(
+                onPressed: _clearExpenseFilters,
+                child: Text(
+                  'Clear Filters',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: colors.cyan,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SliverList(
+      delegate: SliverChildBuilderDelegate(
+        (context, index) => _buildExpenseCard(
+          group,
+          filteredExpenses[index],
+          members,
+          currentUserId,
+          colors,
+        ),
+        childCount: filteredExpenses.length,
+      ),
+    );
+  }
+
+  Widget _buildShortcutsBar(
+    Group group,
+    List<ExpenseShortcut> shortcuts,
+    List<GroupMember> members,
+    String? currentUserId,
+    AppThemeColors colors,
+  ) {
+    final sorted = List<ExpenseShortcut>.from(shortcuts)
+      ..sort((a, b) {
+        if (a.isDue != b.isDue) return a.isDue ? -1 : 1;
+        if (a.isRecurring != b.isRecurring) return a.isRecurring ? -1 : 1;
+        return b.createdAt.compareTo(a.createdAt);
+      });
+    final dueCount = sorted.where((s) => s.isDue).length;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
+            Icon(Icons.bolt_rounded, size: 14, color: colors.cyan),
+            const SizedBox(width: 4),
             Text(
-              'EXPENSES (${expenses.length})',
+              'QUICK SHORTCUTS',
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w800,
@@ -1277,152 +1653,651 @@ class _GroupDetailScreenState extends ConsumerState<GroupDetailScreen> {
                 color: colors.textSecondary,
               ),
             ),
+            if (dueCount > 0) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.5),
+                  ),
+                ),
+                child: Text(
+                  '$dueCount DUE',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFFF59E0B),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
-        const SizedBox(height: 10),
-
-        if (expenses.isEmpty)
-          EmptyState(
-            title: 'No Expenses Yet',
-            description: 'Log group purchases, bills, and tickets to start splitting fairly.',
-            primaryActionLabel: 'Add Expense',
-            onPrimaryAction: _handleAddExpense,
-          )
-        else
-          ...expenses.map((exp) {
-            final isSettlement = exp.category == 'settlement';
-            final formattedDate = DateFormat('MMM d, h:mm a').format(exp.createdAt);
-            final hasMultiplePayers = exp.payers.length > 1;
-            final isPaidByMe = exp.paidByUserId == currentUserId;
-            final payerMember = members.where((m) => m.userId == exp.paidByUserId).firstOrNull;
-            final String payerLabel;
-            if (group.isLocal) {
-              if (hasMultiplePayers) {
-                payerLabel = '${exp.payers.length} people';
-              } else {
-                payerLabel = payerMember?.displayName ?? exp.paidByName ?? 'A member';
-              }
-            } else {
-              if (hasMultiplePayers) {
-                final myPayer = exp.payers.where((p) => p.userId == currentUserId).firstOrNull;
-                payerLabel = myPayer != null
-                    ? '${exp.payers.length} people (inc. You)'
-                    : '${exp.payers.length} people';
-              } else {
-                payerLabel = isPaidByMe
-                    ? 'You'
-                    : (payerMember?.displayName ?? exp.paidByName ?? 'A member');
-              }
-            }
-
-            final isReceiver = currentUserId != null && exp.splits.any((s) => s.userId == currentUserId);
-            final netBalance = currentUserId != null ? exp.userNetBalance(currentUserId) : 0.0;
-            final isInvolved = currentUserId != null ? exp.isUserInvolved(currentUserId) : false;
-
-            final String primaryTrailingText;
-            final Color primaryTrailingColor;
-            final String secondaryTrailingText;
-
-            if (group.isLocal) {
-              primaryTrailingText = CurrencyFormatter.formatINR(exp.totalAmount);
-              primaryTrailingColor = colors.textMain;
-              secondaryTrailingText = isSettlement ? 'settlement' : '';
-            } else if (isSettlement) {
-              if (isPaidByMe) {
-                primaryTrailingText = 'Paid ${CurrencyFormatter.formatINR(exp.totalAmount)}';
-                primaryTrailingColor = colors.emerald;
-                secondaryTrailingText = 'settlement';
-              } else if (isReceiver) {
-                primaryTrailingText = 'Got ${CurrencyFormatter.formatINR(exp.totalAmount)}';
-                primaryTrailingColor = colors.emerald;
-                secondaryTrailingText = 'settlement';
-              } else {
-                primaryTrailingText = CurrencyFormatter.formatINR(exp.totalAmount);
-                primaryTrailingColor = colors.textSecondary;
-                secondaryTrailingText = 'settlement';
-              }
-            } else {
-              secondaryTrailingText = 'total ${CurrencyFormatter.formatINR(exp.totalAmount)}';
-              if (netBalance > 0.005) {
-                primaryTrailingText = '+${CurrencyFormatter.formatINR(netBalance)}';
-                primaryTrailingColor = colors.emerald;
-              } else if (netBalance < -0.005) {
-                primaryTrailingText = '-${CurrencyFormatter.formatINR(netBalance.abs())}';
-                primaryTrailingColor = colors.crimson;
-              } else if (isInvolved) {
-                primaryTrailingText = '₹0.00';
-                primaryTrailingColor = colors.textSecondary;
-              } else {
-                primaryTrailingText = 'not involved';
-                primaryTrailingColor = colors.textSecondary;
-              }
-            }
-
-            return Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: colors.border),
-              ),
-              child: Material(
-                color: Colors.transparent,
-                borderRadius: BorderRadius.circular(18),
-                child: ListTile(
-                onTap: () => _handleExpenseTap(exp),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                leading: CategoryIcon(
-                  category: exp.category,
-                  size: 26,
-                  variant: CategoryIconVariant.solid,
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 52,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: sorted.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, index) {
+              final shortcut = sorted[index];
+              final isDue = shortcut.isDue;
+              final borderColor = isDue
+                  ? const Color(0xFFF59E0B).withValues(alpha: 0.7)
+                  : colors.border;
+              return InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _handleShortcutTap(
+                  group,
+                  shortcut,
+                  members,
+                  currentUserId,
+                  colors,
                 ),
-                title: Text(
-                  exp.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDue
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.08)
+                        : colors.surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CategoryIcon(
+                        category: shortcut.category,
+                        size: 16,
+                        color: isDue ? const Color(0xFFF59E0B) : colors.cyan,
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                shortcut.title,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.textMain,
+                                ),
+                              ),
+                              if (shortcut.isRecurring) ...[
+                                const SizedBox(width: 6),
+                                Text(
+                                  isDue ? '• Due' : '• ${shortcut.recurrenceLabel}',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: isDue
+                                        ? const Color(0xFFF59E0B)
+                                        : colors.cyan,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          Text(
+                            CurrencyFormatter.format(shortcut.amount),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _handleShortcutTap(
+    Group group,
+    ExpenseShortcut shortcut,
+    List<GroupMember> members,
+    String? currentUserId,
+    AppThemeColors colors,
+  ) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          backgroundColor: colors.surface,
+          title: Row(
+            children: [
+              CategoryIcon(category: shortcut.category, size: 20, color: colors.cyan),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  shortcut.title,
                   style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
                     color: colors.textMain,
                   ),
                 ),
-                subtitle: Text(
-                  'Paid by $payerLabel • $formattedDate',
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                CurrencyFormatter.format(shortcut.amount),
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: colors.cyan,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                shortcut.isRecurring
+                    ? 'Split: ${shortcut.splitType} • ${shortcut.recurrenceLabel}'
+                    : 'Split: ${shortcut.splitType}',
+                style: TextStyle(fontSize: 13, color: colors.textSecondary),
+              ),
+              if (shortcut.isDue) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'This recurring bill is due now.',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFF59E0B),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop('delete'),
+              child: const Text(
+                'Delete',
+                style: TextStyle(color: Colors.redAccent),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop('edit'),
+              child: Text(
+                'Edit First',
+                style: TextStyle(color: colors.textSecondary),
+              ),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogCtx).pop('log'),
+              style: FilledButton.styleFrom(backgroundColor: colors.cyan),
+              child: const Text('Log Now'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted || action == null) return;
+
+    if (action == 'edit') {
+      AddExpenseSheet.show(
+        context,
+        cohortId: widget.groupId,
+        initialShortcut: shortcut,
+      );
+      return;
+    }
+
+    try {
+      if (action == 'delete') {
+        await ref
+            .read(expenseShortcutsProvider(widget.groupId).notifier)
+            .deleteShortcut(shortcut.id);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Removed "${shortcut.title}" shortcut')),
+        );
+        return;
+      }
+
+      if (action == 'log') {
+        final currentUser = ref.read(currentUserProvider);
+        final expense = shortcut.toExpense(
+          members: members,
+          fallbackPaidByUserId: currentUserId,
+          createdByUserId: currentUser?.id,
+          createdByName: currentUser?.displayName,
+        );
+        await ref
+            .read(groupExpensesProvider(widget.groupId).notifier)
+            .addExpense(expense);
+        if (shortcut.isRecurring) {
+          await ref
+              .read(expenseShortcutsProvider(widget.groupId).notifier)
+              .updateShortcut(
+                shortcut.copyWith(nextDueAt: shortcut.computeNextDueDate()),
+              );
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Logged ${shortcut.title} (${CurrencyFormatter.format(shortcut.amount)})',
+            ),
+          ),
+        );
+      }
+    } on ExpenseSyncException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Shortcut action failed: $e')),
+      );
+    }
+  }
+
+  Widget _buildExpensesSectionHeader(
+    Group group,
+    List<Expense> allExpenses,
+    List<Expense> filteredExpenses,
+    List<GroupMember> members,
+    String? currentUserId,
+    AppThemeColors colors,
+  ) {
+    final headerText = _hasActiveExpenseFilter
+        ? 'EXPENSES (${filteredExpenses.length} OF ${allExpenses.length})'
+        : 'EXPENSES (${allExpenses.length})';
+
+    final availableCategories = allExpenses
+        .map((e) => e.category.toLowerCase())
+        .where((c) => c != 'settlement' && c.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+
+    final showFilterControls =
+        allExpenses.length > 3 || _showExpenseSearch || _hasActiveExpenseFilter;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              headerText,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.0,
+                color: colors.textSecondary,
+              ),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_hasActiveExpenseFilter) ...[
+                  GestureDetector(
+                    onTap: _clearExpenseFilters,
+                    child: Text(
+                      'Reset',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: colors.cyan,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                if (allExpenses.isNotEmpty && allExpenses.length <= 3)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      _showExpenseSearch = !_showExpenseSearch;
+                      _ledgerFilterVersion.value++;
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _showExpenseSearch
+                                ? Icons.expand_less_rounded
+                                : Icons.search_rounded,
+                            size: 15,
+                            color: _showExpenseSearch || _hasActiveExpenseFilter
+                                ? colors.cyan
+                                : colors.textSecondary,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            _showExpenseSearch ? 'Hide' : 'Search',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: _showExpenseSearch || _hasActiveExpenseFilter
+                                  ? colors.cyan
+                                  : colors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+        if (allExpenses.isNotEmpty && showFilterControls) ...[
+          const SizedBox(height: 10),
+          TextField(
+            controller: _expenseSearchController,
+            style: TextStyle(fontSize: 13, color: colors.textMain),
+            decoration: InputDecoration(
+              hintText: 'Search expenses, payers, or notes...',
+              hintStyle: TextStyle(fontSize: 12, color: colors.textSecondary),
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                size: 18,
+                color: colors.textSecondary,
+              ),
+              suffixIcon: _expenseSearchQuery.isNotEmpty
+                  ? IconButton(
+                      tooltip: 'Clear search',
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: colors.textSecondary,
+                      ),
+                      onPressed: () {
+                        _expenseSearchController.clear();
+                        _expenseSearchQuery = '';
+                        _ledgerFilterVersion.value++;
+                      },
+                    )
+                  : null,
+              filled: true,
+              fillColor: colors.surface,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: colors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: colors.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: colors.cyan, width: 1.3),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildFilterPill(
+                  label: 'All',
+                  isSelected: _selectedCategoryFilter == 'all' &&
+                      _selectedPayerFilter == null,
+                  colors: colors,
+                  onTap: _clearExpenseFilters,
+                ),
+                const SizedBox(width: 6),
+                _buildFilterPill(
+                  label: 'Settlements',
+                  isSelected: _selectedCategoryFilter == 'settlement',
+                  colors: colors,
+                  onTap: () {
+                    _selectedCategoryFilter =
+                        _selectedCategoryFilter == 'settlement'
+                            ? 'all'
+                            : 'settlement';
+                    _ledgerFilterVersion.value++;
+                  },
+                ),
+                ...availableCategories.map((cat) {
+                  final label = cat[0].toUpperCase() + cat.substring(1);
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _buildFilterPill(
+                      label: label,
+                      isSelected: _selectedCategoryFilter == cat,
+                      colors: colors,
+                      onTap: () {
+                        _selectedCategoryFilter =
+                            _selectedCategoryFilter == cat ? 'all' : cat;
+                        _ledgerFilterVersion.value++;
+                      },
+                    ),
+                  );
+                }),
+                ...members.map((m) {
+                  final isMe = m.userId == currentUserId;
+                  final label = isMe ? 'Paid by You' : 'Paid: ${m.displayName}';
+                  final selected = _selectedPayerFilter == m.userId;
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _buildFilterPill(
+                      label: label,
+                      isSelected: selected,
+                      colors: colors,
+                      onTap: () {
+                        _selectedPayerFilter = selected ? null : m.userId;
+                        _ledgerFilterVersion.value++;
+                      },
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+      ],
+    );
+  }
+
+  Widget _buildFilterPill({
+    required String label,
+    required bool isSelected,
+    required AppThemeColors colors,
+    required VoidCallback onTap,
+  }) {
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: isSelected ? const Color(0xFF0F172A) : colors.textSecondary,
+        ),
+      ),
+      selected: isSelected,
+      onSelected: (_) => onTap(),
+      selectedColor: colors.cyan,
+      backgroundColor: colors.surface,
+      side: BorderSide(color: isSelected ? colors.cyan : colors.border),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      showCheckmark: false,
+    );
+  }
+
+  Widget _buildExpenseCard(
+    Group group,
+    Expense exp,
+    List<GroupMember> members,
+    String? currentUserId,
+    AppThemeColors colors,
+  ) {
+    final isSettlement = exp.category == 'settlement';
+    final formattedDate = DateFormat('MMM d, h:mm a').format(exp.createdAt);
+    final hasMultiplePayers = exp.payers.length > 1;
+    final isPaidByMe = exp.paidByUserId == currentUserId;
+    final payerMember = members.where((m) => m.userId == exp.paidByUserId).firstOrNull;
+    final resolvedSinglePayer = CsvMemberRemapper.formatParticipantName(
+      exp.paidByUserId,
+      resolvedMemberName: payerMember?.displayName,
+      fallback: exp.paidByName ?? 'A member',
+    );
+
+    final String payerLabel;
+    if (group.isLocal) {
+      if (hasMultiplePayers) {
+        payerLabel = '${exp.payers.length} people';
+      } else {
+        payerLabel = resolvedSinglePayer;
+      }
+    } else {
+      if (hasMultiplePayers) {
+        final myPayer = exp.payers.where((p) => p.userId == currentUserId).firstOrNull;
+        payerLabel = myPayer != null
+            ? '${exp.payers.length} people (inc. You)'
+            : '${exp.payers.length} people';
+      } else {
+        payerLabel = isPaidByMe ? 'You' : resolvedSinglePayer;
+      }
+    }
+
+    final isReceiver = currentUserId != null && exp.splits.any((s) => s.userId == currentUserId);
+    final netBalance = currentUserId != null ? exp.userNetBalance(currentUserId) : 0.0;
+    final isInvolved = currentUserId != null ? exp.isUserInvolved(currentUserId) : false;
+
+    final String primaryTrailingText;
+    final Color primaryTrailingColor;
+    final String secondaryTrailingText;
+
+    if (group.isLocal) {
+      primaryTrailingText = CurrencyFormatter.formatINR(exp.totalAmount);
+      primaryTrailingColor = colors.textMain;
+      secondaryTrailingText = isSettlement ? 'settlement' : '';
+    } else if (isSettlement) {
+      if (isPaidByMe) {
+        primaryTrailingText = 'Paid ${CurrencyFormatter.formatINR(exp.totalAmount)}';
+        primaryTrailingColor = colors.emerald;
+        secondaryTrailingText = 'settlement';
+      } else if (isReceiver) {
+        primaryTrailingText = 'Got ${CurrencyFormatter.formatINR(exp.totalAmount)}';
+        primaryTrailingColor = colors.emerald;
+        secondaryTrailingText = 'settlement';
+      } else {
+        primaryTrailingText = CurrencyFormatter.formatINR(exp.totalAmount);
+        primaryTrailingColor = colors.textSecondary;
+        secondaryTrailingText = 'settlement';
+      }
+    } else {
+      secondaryTrailingText = 'total ${CurrencyFormatter.formatINR(exp.totalAmount)}';
+      if (netBalance > 0.005) {
+        primaryTrailingText = '+${CurrencyFormatter.formatINR(netBalance)}';
+        primaryTrailingColor = colors.emerald;
+      } else if (netBalance < -0.005) {
+        primaryTrailingText = '-${CurrencyFormatter.formatINR(netBalance.abs())}';
+        primaryTrailingColor = colors.crimson;
+      } else if (isInvolved) {
+        primaryTrailingText = '₹0.00';
+        primaryTrailingColor = colors.textSecondary;
+      } else {
+        primaryTrailingText = 'not involved';
+        primaryTrailingColor = colors.textSecondary;
+      }
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.border),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        child: ListTile(
+          onTap: () => _handleExpenseTap(exp),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          leading: CategoryIcon(
+            category: exp.category,
+            size: 26,
+            variant: CategoryIconVariant.solid,
+          ),
+          title: Text(
+            exp.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: colors.textMain,
+            ),
+          ),
+          subtitle: Text(
+            'Paid by $payerLabel • $formattedDate',
+            style: TextStyle(
+              fontSize: 11,
+              color: colors.textSecondary,
+            ),
+          ),
+          trailing: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                primaryTrailingText,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w900,
+                  color: primaryTrailingColor,
+                ),
+              ),
+              if (secondaryTrailingText.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  secondaryTrailingText,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
                     color: colors.textSecondary,
                   ),
                 ),
-                trailing: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      primaryTrailingText,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w900,
-                        color: primaryTrailingColor,
-                      ),
-                    ),
-                    if (secondaryTrailingText.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        secondaryTrailingText,
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: colors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              ),
-            );
-          }),
-      ],
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 

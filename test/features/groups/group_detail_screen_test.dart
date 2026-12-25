@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fairshare/config/theme/app_theme.dart';
 import 'package:fairshare/core/models/expense.dart';
+import 'package:fairshare/core/models/expense_shortcut.dart';
 import 'package:fairshare/core/models/group.dart';
 import 'package:fairshare/core/models/group_member.dart';
 import 'package:fairshare/core/models/profile.dart';
@@ -225,6 +226,131 @@ void main() {
     expect(find.text('Expense Details'), findsOneWidget);
     expect(find.text('SPLIT BREAKDOWN (EQUAL)'), findsOneWidget);
   });
+
+  testWidgets('GroupDetailScreen supports ledger search/filter bar and 1-tap due shortcut logging',
+      (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+    final mockExpenses = _MockExpenses(
+      'cohort_test_1',
+      [
+        testExpense,
+        Expense(
+          id: 'exp_2',
+          cohortId: 'cohort_test_1',
+          title: 'Airport Uber',
+          category: 'transport',
+          totalAmount: 450,
+          paidByUserId: 'user_sam',
+          payers: const [ExpensePayer(userId: 'user_sam', amount: 450)],
+          splitType: SplitType.equal,
+          splits: const [
+            ExpenseSplit(userId: 'user_1', amount: 225),
+            ExpenseSplit(userId: 'user_sam', amount: 225),
+          ],
+          createdAt: DateTime(2026, 1, 2),
+          updatedAt: DateTime(2026, 1, 2),
+        ),
+        Expense(
+          id: 'exp_3',
+          cohortId: 'cohort_test_1',
+          title: 'Settled Rent',
+          category: 'settlement',
+          totalAmount: 300,
+          paidByUserId: 'user_sam',
+          payers: const [ExpensePayer(userId: 'user_sam', amount: 300)],
+          splitType: SplitType.equal,
+          splits: const [ExpenseSplit(userId: 'user_1', amount: 300)],
+          createdAt: DateTime(2026, 1, 3),
+          updatedAt: DateTime(2026, 1, 3),
+        ),
+        Expense(
+          id: 'exp_4',
+          cohortId: 'cohort_test_1',
+          title: 'Midnight Coffee',
+          category: 'dining',
+          totalAmount: 180,
+          paidByUserId: 'user_1',
+          payers: const [ExpensePayer(userId: 'user_1', amount: 180)],
+          splitType: SplitType.equal,
+          splits: const [
+            ExpenseSplit(userId: 'user_1', amount: 90),
+            ExpenseSplit(userId: 'user_sam', amount: 90),
+          ],
+          createdAt: DateTime(2026, 1, 4),
+          updatedAt: DateTime(2026, 1, 4),
+        ),
+      ],
+    );
+    final dueShortcut = ExpenseShortcut(
+      id: 'short_due_1',
+      cohortId: 'cohort_test_1',
+      title: 'Water Cans',
+      category: 'groceries',
+      amount: 120,
+      paidByUserId: 'user_1',
+      splitType: 'equal',
+      recurrenceCadence: 'weekly',
+      nextDueAt: DateTime.now().subtract(const Duration(days: 1)),
+      createdAt: DateTime(2026, 1, 1),
+    );
+    final mockShortcuts = _MockShortcuts('cohort_test_1', [dueShortcut]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUser(testUser)),
+          groupsProvider.overrideWith(() => _MockGroups([testGroup])),
+          groupExpensesProvider('cohort_test_1').overrideWith(() => mockExpenses),
+          expenseShortcutsProvider('cohort_test_1')
+              .overrideWith(() => mockShortcuts),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: const GroupDetailScreen(groupId: 'cohort_test_1'),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Quick Shortcuts bar & DUE badge visible
+    expect(find.text('QUICK SHORTCUTS'), findsOneWidget);
+    expect(find.text('1 DUE'), findsOneWidget);
+    expect(find.text('Water Cans'), findsOneWidget);
+
+    // Search bar auto-appears when >3 expenses exist
+    expect(find.text('EXPENSES (4)'), findsOneWidget);
+    final searchField = find.byType(TextField);
+    await tester.ensureVisible(searchField);
+    await tester.enterText(searchField, 'Uber');
+    await tester.pumpAndSettle();
+
+    expect(find.text('EXPENSES (1 OF 4)'), findsOneWidget);
+
+    // Reset filter and verify count restores
+    await tester.tap(find.text('Reset'));
+    await tester.pumpAndSettle();
+    expect(find.text('EXPENSES (4)'), findsOneWidget);
+
+    // Log the recurring shortcut in 1 tap -> creates expense + advances nextDueAt
+    await tester.ensureVisible(find.text('Water Cans'));
+    await tester.tap(find.text('Water Cans'));
+    await tester.pumpAndSettle();
+    expect(find.text('Log Now'), findsOneWidget);
+    await tester.tap(find.text('Log Now'));
+    await tester.pumpAndSettle();
+
+    expect(mockExpenses.addedExpenses.length, 1);
+    expect(mockExpenses.addedExpenses.single.title, 'Water Cans');
+    expect(mockShortcuts.updatedShortcuts.length, 1);
+    expect(
+      mockShortcuts.updatedShortcuts.single.nextDueAt!.isAfter(DateTime.now()),
+      isTrue,
+    );
+  });
 }
 
 class _MockCurrentUser extends CurrentUserNotifier {
@@ -248,6 +374,7 @@ class _MockGroups extends GroupsNotifier {
 
 class _MockExpenses extends GroupExpensesNotifier {
   final List<Expense> _expenses;
+  final List<Expense> addedExpenses = [];
   _MockExpenses(super.cohortId, this._expenses);
 
   @override
@@ -255,4 +382,30 @@ class _MockExpenses extends GroupExpensesNotifier {
 
   @override
   Future<void> loadExpenses() async {}
+
+  @override
+  Future<Expense> addExpense(Expense expense) async {
+    addedExpenses.add(expense);
+    state = AsyncValue.data([expense, ..._expenses, ...addedExpenses.skip(1)]);
+    return expense;
+  }
+}
+
+class _MockShortcuts extends ExpenseShortcutsNotifier {
+  final List<ExpenseShortcut> _shortcuts;
+  final List<ExpenseShortcut> updatedShortcuts = [];
+  _MockShortcuts(super.cohortId, this._shortcuts);
+
+  @override
+  AsyncValue<List<ExpenseShortcut>> build() => AsyncValue.data(_shortcuts);
+
+  @override
+  Future<void> loadShortcuts() async {}
+
+  @override
+  Future<ExpenseShortcut> updateShortcut(ExpenseShortcut shortcut) async {
+    updatedShortcuts.add(shortcut);
+    state = AsyncValue.data([shortcut]);
+    return shortcut;
+  }
 }

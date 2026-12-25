@@ -53,11 +53,22 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     super.dispose();
   }
 
-  Future<void> _loadData() async {
-    await ref.read(groupsProvider.notifier).loadUserGroups();
+  Future<void> _loadData({bool force = false}) async {
+    final groupsNotifier = ref.read(groupsProvider.notifier);
+    if (force) {
+      await groupsNotifier.forceLoadUserGroups();
+    } else {
+      await groupsNotifier.loadUserGroups();
+    }
+    if (!mounted) return;
     final groups = ref.read(groupsProvider).value ?? [];
     for (final cohort in groups) {
-      ref.read(groupExpensesProvider(cohort.id).notifier).loadExpenses();
+      final expNotifier = ref.read(groupExpensesProvider(cohort.id).notifier);
+      if (force) {
+        expNotifier.forceRefreshExpenses();
+      } else {
+        expNotifier.loadExpenses();
+      }
     }
   }
 
@@ -89,7 +100,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
         children: [
           // Main Scrollable Content
           RefreshIndicator(
-            onRefresh: _loadData,
+            onRefresh: () => _loadData(force: true),
             color: colors.cyan,
             backgroundColor: colors.surface,
             child: CustomScrollView(
@@ -244,7 +255,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
 
                 // Offline/Sync Banner
                 SliverToBoxAdapter(
-                  child: OfflineSyncBanner(onRetry: _loadData),
+                  child: OfflineSyncBanner(onRetry: () => _loadData(force: true)),
                 ),
 
                 // Active Groups Section

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../config/theme/app_colors.dart';
-import '../../../../core/algorithms/debt_simplifier.dart';
 import '../../../../core/models/group.dart';
 import '../../../../core/models/profile.dart';
 import '../../../../core/widgets/empty_state.dart';
@@ -173,14 +172,8 @@ class HomeGroupsSection extends ConsumerWidget {
     required bool isDark,
     required UserProfile? currentUser,
   }) {
-    final expenses = ref.watch(groupExpensesProvider(cohort.id)).value ?? [];
+    final res = ref.watch(groupSimplificationProvider(cohort.id));
     final members = ref.watch(groupMembersProvider(cohort.id));
-
-    final res = DebtSimplifier.calculateSimplifiedDebts(
-      cohortId: cohort.id,
-      members: members,
-      expenses: expenses,
-    );
     final userBal =
         currentUser != null ? (res.netBalances[currentUser.id] ?? 0.0) : 0.0;
 

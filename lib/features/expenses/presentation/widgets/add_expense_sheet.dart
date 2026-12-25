@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../config/theme/app_colors.dart';
 import '../../../../core/models/expense.dart';
+import '../../../../core/models/expense_shortcut.dart';
 import '../../../../core/models/friend.dart';
 import '../../../../core/models/group_member.dart';
 import '../../../../core/models/profile.dart';
@@ -27,6 +28,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
   final String? friendshipId;
   final Friend? friend;
   final Expense? existingExpense;
+  final ExpenseShortcut? initialShortcut;
   final bool autoOpenScanner;
 
   const AddExpenseSheet({
@@ -35,6 +37,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
     this.friendshipId,
     this.friend,
     this.existingExpense,
+    this.initialShortcut,
     this.autoOpenScanner = false,
   });
 
@@ -44,6 +47,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
     String? friendshipId,
     Friend? friend,
     Expense? existingExpense,
+    ExpenseShortcut? initialShortcut,
     bool autoOpenScanner = false,
   }) {
     return showModalBottomSheet<Expense>(
@@ -56,6 +60,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
         friendshipId: friendshipId,
         friend: friend,
         existingExpense: existingExpense,
+        initialShortcut: initialShortcut,
         autoOpenScanner: autoOpenScanner,
       ),
     );
@@ -125,6 +130,22 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
 
     _titleController.addListener(_onTitleChanged);
 
+    if (widget.initialShortcut != null && exp == null) {
+      _applyShortcut(widget.initialShortcut!, members, updateControllers: true);
+    }
+
+    if (widget.existingExpense == null &&
+        widget.friend == null &&
+        widget.cohortId.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref
+              .read(expenseShortcutsProvider(widget.cohortId).notifier)
+              .loadShortcuts();
+        }
+      });
+    }
+
     if (widget.autoOpenScanner) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -132,6 +153,35 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         }
       });
     }
+  }
+
+  void _applyShortcut(
+    ExpenseShortcut shortcut,
+    List<GroupMember> members, {
+    bool updateControllers = true,
+  }) {
+    final currentUser = ref.read(currentUserProvider);
+    final materialized = shortcut.toExpense(
+      members: members,
+      fallbackPaidByUserId: currentUser?.id,
+    );
+    if (updateControllers) {
+      _titleController.text = materialized.title;
+      _amountController.text = materialized.totalAmount > 0
+          ? materialized.totalAmount.toStringAsFixed(2)
+          : '';
+    }
+    _category = _categories.contains(materialized.category)
+        ? materialized.category
+        : 'dining';
+    _paidByUserId = materialized.paidByUserId;
+    _payers = List<ExpensePayer>.from(materialized.payers);
+    _splitType = materialized.splitType;
+    _splits = List<ExpenseSplit>.from(materialized.splits);
+    _equalMemberIds = materialized.splitType == SplitType.equal
+        ? materialized.splits.map((s) => s.userId).toSet()
+        : null;
+    _errorMessage = null;
   }
 
   List<GroupMember> _resolveMembers() {
@@ -632,6 +682,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         }
         if (mounted) Navigator.of(context).pop(updated);
       } else {
+        final currentUser = ref.read(currentUserProvider);
         final newExpense = Expense(
           id: 'exp_${DateTime.now().millisecondsSinceEpoch}',
           cohortId: widget.cohortId,
@@ -647,6 +698,8 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
           updatedAt: DateTime.now(),
           notes: trimmedNotes.isNotEmpty ? trimmedNotes : null,
           paidByName: payerName,
+          createdByUserId: currentUser?.id,
+          createdByName: currentUser?.displayName,
           receiptUrl: null,
         );
         final saved = is1on1 && destFriendshipId != null
@@ -856,6 +909,60 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                       ),
                     ),
                     const SizedBox(height: 18),
+
+                    if (widget.existingExpense == null &&
+                        widget.friend == null &&
+                        widget.cohortId.isNotEmpty)
+                      Builder(
+                        builder: (context) {
+                          final shortcuts = ref
+                                  .watch(expenseShortcutsProvider(widget.cohortId))
+                                  .value ??
+                              const <ExpenseShortcut>[];
+                          if (shortcuts.isEmpty) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: shortcuts.map((shortcut) {
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: ActionChip(
+                                      avatar: CategoryIcon(
+                                        category: shortcut.category,
+                                        size: 16,
+                                      ),
+                                      label: Text(
+                                        '${shortcut.title} · ${CurrencyFormatter.formatINR(shortcut.amount)}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: colors.textMain,
+                                        ),
+                                      ),
+                                      backgroundColor: colors.surface,
+                                      side: BorderSide(
+                                        color: shortcut.isDue
+                                            ? colors.amber.withValues(alpha: 0.7)
+                                            : colors.border,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                      onPressed: () {
+                                        setState(() {
+                                          _applyShortcut(shortcut, members);
+                                        });
+                                      },
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
 
                     // Description & Category Row
                     Row(

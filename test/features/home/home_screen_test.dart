@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fairshare/config/theme/app_colors.dart';
 import 'package:fairshare/config/theme/app_theme.dart';
 import 'package:fairshare/core/models/expense.dart';
 import 'package:fairshare/core/models/group.dart';
@@ -243,8 +244,8 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // Total net balance: user_1 paid 1200 with 600 personal share -> is owed +₹600.00
-    expect(find.text('+₹600.00'), findsOneWidget);
+    // Total net balance (+₹600.00) appears on hero and Recent Activity share column
+    expect(find.text('+₹600.00'), findsNWidgets(2));
     expect(find.text('Total amount you are owed'), findsOneWidget);
 
     // Group card rendered
@@ -343,6 +344,99 @@ void main() {
     expect(find.text('Scan Receipt'), findsOneWidget);
     expect(find.text('New Group'), findsOneWidget);
     expect(find.text('Join Group'), findsOneWidget);
+  });
+
+  testWidgets('HomeScreen resolves member payer name, shows Added by name, and color-codes shares',
+      (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cacheService = LocalCacheService(prefs);
+
+    final alexUser = UserProfile(
+      id: 'user_1',
+      email: 'alex@example.com',
+      fullName: 'Alex Vance',
+      createdAt: DateTime(2026, 1, 1),
+    );
+    final noelUser = UserProfile(
+      id: 'user_2',
+      email: 'noel@example.com',
+      fullName: 'Noel Jaison',
+      createdAt: DateTime(2026, 1, 1),
+    );
+
+    final group = Group(
+      id: 'group_home_1',
+      name: 'Cuckingham Palace',
+      category: 'house',
+      currency: 'INR',
+      createdBy: 'user_1',
+      inviteCode: 'PALACE',
+      createdAt: DateTime(2026, 1, 1),
+      updatedAt: DateTime(2026, 1, 1),
+      members: [
+        GroupMember(
+          id: 'gm_1',
+          cohortId: 'group_home_1',
+          userId: 'user_1',
+          role: 'admin',
+          joinedAt: DateTime(2026, 1, 1),
+          profile: alexUser,
+        ),
+        GroupMember(
+          id: 'gm_2',
+          cohortId: 'group_home_1',
+          userId: 'user_2',
+          role: 'member',
+          joinedAt: DateTime(2026, 1, 1),
+          profile: noelUser,
+        ),
+      ],
+    );
+
+    final baavas = Expense(
+      id: 'exp_baavas',
+      cohortId: 'group_home_1',
+      title: 'baavas',
+      category: 'dining',
+      totalAmount: 130,
+      paidByUserId: 'user_2',
+      paidByName: null, // simulates cloud row without paid_by_name
+      splits: const [
+        ExpenseSplit(userId: 'user_1', amount: 130),
+      ],
+      createdAt: DateTime(2026, 1, 3),
+      updatedAt: DateTime(2026, 1, 3),
+      createdByUserId: 'user_2',
+      createdByName: 'Noel Jaison',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          localCacheServiceProvider.overrideWithValue(cacheService),
+          currentUserProvider.overrideWith(() => _MockCurrentUserNotifier(alexUser)),
+          groupsProvider.overrideWith(() => _MockPopulatedGroupsNotifier([group])),
+          groupExpensesProvider('group_home_1')
+              .overrideWith(() => _MockPopulatedExpensesNotifier([baavas])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(brightness: Brightness.dark),
+          home: const HomeScreen(),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Resolved real payer name instead of "Paid by Member", plus Added by & color-coded share
+    expect(find.text('Paid by Member'), findsNothing);
+    expect(find.text('Paid by Noel Jaison'), findsOneWidget);
+    expect(find.text('Added by Noel Jaison'), findsOneWidget);
+    expect(find.text('total ₹130.00'), findsOneWidget);
+
+    final shareText = tester.widget<Text>(find.text('-₹130.00').last);
+    expect(shareText.style?.color, AppColors.rose);
   });
 }
 

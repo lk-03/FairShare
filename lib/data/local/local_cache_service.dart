@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/models/profile.dart';
 import '../../core/models/group.dart';
@@ -30,6 +31,26 @@ class LocalCacheService {
   static const String _kOfflineQueue = 'fairshare_offline_queue';
   static const String _kOnboardingCompleted = 'fairshare_onboarding_completed';
   static const String _kAppTourSeen = 'fairshare_app_tour_seen';
+
+  static const int _isolateSerializeThreshold = 40;
+
+  static String _encodeJsonListInIsolate(List<Map<String, dynamic>> items) =>
+      jsonEncode(items);
+
+  Future<void> _setStringIfChanged(String key, String encoded) async {
+    if (_prefs.getString(key) == encoded) return;
+    await _prefs.setString(key, encoded);
+  }
+
+  Future<void> _saveSerializedList(
+    String key,
+    List<Map<String, dynamic>> jsonList,
+  ) async {
+    final encoded = jsonList.length >= _isolateSerializeThreshold
+        ? await compute(_encodeJsonListInIsolate, jsonList)
+        : jsonEncode(jsonList);
+    await _setStringIfChanged(key, encoded);
+  }
 
   // --- Current User Profile ---
 
@@ -70,8 +91,10 @@ class LocalCacheService {
   // --- Cached Groups ---
 
   Future<void> saveGroups(List<Group> groups) async {
-    final encoded = jsonEncode(groups.map((g) => g.toJson()).toList());
-    await _prefs.setString(_kCachedGroups, encoded);
+    await _saveSerializedList(
+      _kCachedGroups,
+      groups.map((g) => g.toJson()).toList(),
+    );
   }
 
   List<Group> getCachedGroups() {
@@ -99,9 +122,10 @@ class LocalCacheService {
   // --- Cached Group Members ---
 
   Future<void> saveMembers(String groupId, List<GroupMember> members) async {
-    final key = '$_kMembersPrefix$groupId';
-    final encoded = jsonEncode(members.map((m) => m.toJson()).toList());
-    await _prefs.setString(key, encoded);
+    await _saveSerializedList(
+      '$_kMembersPrefix$groupId',
+      members.map((m) => m.toJson()).toList(),
+    );
   }
 
   List<GroupMember> getCachedMembers(String groupId) {
@@ -123,9 +147,10 @@ class LocalCacheService {
   // --- Cached Expenses ---
 
   Future<void> saveExpenses(String groupId, List<Expense> expenses) async {
-    final key = '$_kExpensesPrefix$groupId';
-    final encoded = jsonEncode(expenses.map((e) => e.toJson()).toList());
-    await _prefs.setString(key, encoded);
+    await _saveSerializedList(
+      '$_kExpensesPrefix$groupId',
+      expenses.map((e) => e.toJson()).toList(),
+    );
   }
 
   List<Expense> getCachedExpenses(String groupId) {
@@ -147,9 +172,10 @@ class LocalCacheService {
   // --- Cached Comments ---
 
   Future<void> saveComments(String expenseId, List<TransactionComment> comments) async {
-    final key = '$_kCommentsPrefix$expenseId';
-    final encoded = jsonEncode(comments.map((c) => c.toJson()).toList());
-    await _prefs.setString(key, encoded);
+    await _saveSerializedList(
+      '$_kCommentsPrefix$expenseId',
+      comments.map((c) => c.toJson()).toList(),
+    );
   }
 
   List<TransactionComment> getCachedComments(String expenseId) {
@@ -171,9 +197,10 @@ class LocalCacheService {
   // --- Cached Shortcuts ---
 
   Future<void> saveShortcuts(String groupId, List<ExpenseShortcut> shortcuts) async {
-    final key = '$_kShortcutsPrefix$groupId';
-    final encoded = jsonEncode(shortcuts.map((s) => s.toJson()).toList());
-    await _prefs.setString(key, encoded);
+    await _saveSerializedList(
+      '$_kShortcutsPrefix$groupId',
+      shortcuts.map((s) => s.toJson()).toList(),
+    );
   }
 
   List<ExpenseShortcut> getCachedShortcuts(String groupId) {
@@ -195,9 +222,10 @@ class LocalCacheService {
   // --- Cached Needs ---
 
   Future<void> saveNeeds(String groupId, List<NeedItem> items) async {
-    final key = '$_kNeedsPrefix$groupId';
-    final encoded = jsonEncode(items.map((n) => n.toJson()).toList());
-    await _prefs.setString(key, encoded);
+    await _saveSerializedList(
+      '$_kNeedsPrefix$groupId',
+      items.map((n) => n.toJson()).toList(),
+    );
   }
 
   List<NeedItem> getCachedNeeds(String groupId) {
@@ -240,8 +268,10 @@ class LocalCacheService {
   // --- Friends Cache ---
 
   Future<void> saveFriends(List<Friend> friends) async {
-    final encoded = jsonEncode(friends.map((f) => f.toJson()).toList());
-    await _prefs.setString(_kCachedFriends, encoded);
+    await _saveSerializedList(
+      _kCachedFriends,
+      friends.map((f) => f.toJson()).toList(),
+    );
   }
 
   List<Friend> getCachedFriends({String? currentUserId}) {
@@ -262,8 +292,10 @@ class LocalCacheService {
   // --- Friend 1-on-1 Expenses Cache ---
 
   Future<void> saveFriendExpenses(String friendshipId, List<Expense> expenses) async {
-    final encoded = jsonEncode(expenses.map((e) => e.toJson()).toList());
-    await _prefs.setString('$_kFriendExpensesPrefix$friendshipId', encoded);
+    await _saveSerializedList(
+      '$_kFriendExpensesPrefix$friendshipId',
+      expenses.map((e) => e.toJson()).toList(),
+    );
   }
 
   List<Expense> getCachedFriendExpenses(String friendshipId) {

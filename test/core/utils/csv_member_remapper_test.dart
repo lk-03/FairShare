@@ -216,5 +216,27 @@ void main() {
         100.0,
       );
     });
+
+    test('formatParticipantName formats shadow IDs cleanly as former members', () {
+      expect(
+        CsvMemberRemapper.formatParticipantName('shadow_keith james'),
+        'keith james (former)',
+      );
+      expect(
+        CsvMemberRemapper.formatParticipantName(
+          'user_123',
+          resolvedMemberName: 'Noel Jaison',
+        ),
+        'Noel Jaison',
+      );
+      expect(
+        CsvMemberRemapper.formatParticipantName('shadow_ ', fallback: 'Member'),
+        'Member',
+      );
+      expect(
+        CsvMemberRemapper.formatParticipantName('unknown_uuid', fallback: 'Unknown'),
+        'Unknown',
+      );
+    });
   });
 }
